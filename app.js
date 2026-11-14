@@ -16,8 +16,47 @@ function parse(t){var rows=[],row=[],f="",q=false,ln=1,st=1;
     else f+=c}
   row.push(f);row.line=st;rows.push(row);
   return rows.filter(function(r){return r.some(function(x){return tr(x)})})}
-var RX=/(\d{1,2})\/(\d{1,2})\/(\d{2,4})\s+(\d{1,2}):(\d{2})/;
-function toDate(s){var m=RX.exec(s||"");if(!m)return null;var y=+m[3];if(y<100)y+=2000;return new Date(y,+m[1]-1,+m[2],+m[4],+m[5])}
+function toDate(s){
+  if(!s)return null;
+  if(s instanceof Date)return isNaN(s.getTime())?null:s;
+  if(typeof s==="number"||(!isNaN(s)&&!isNaN(parseFloat(s))&&String(s).trim().length<=8&&!/[\/\-:]/.test(s))){
+    var num=parseFloat(s);
+    if(num>30000&&num<60000){
+      var ms=Math.round((num-25569)*86400*1000);
+      var d=new Date(ms);
+      return new Date(d.getTime()+d.getTimezoneOffset()*60000);
+    }
+  }
+  var str=String(s).trim();
+  // ISO / Big-endian format: YYYY/MM/DD or YYYY-MM-DD
+  var isoMatch=/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?/i.exec(str);
+  if(isoMatch){
+    var y=+isoMatch[1],m=+isoMatch[2]-1,d=+isoMatch[3];
+    var hr=isoMatch[4]?+isoMatch[4]:0,min=isoMatch[5]?+isoMatch[5]:0;
+    var ap=isoMatch[7];
+    if(ap){
+      if(ap.toUpperCase()==="PM"&&hr<12)hr+=12;
+      if(ap.toUpperCase()==="AM"&&hr===12)hr=0;
+    }
+    return new Date(y,m,d,hr,min);
+  }
+  // US format: MM/DD/YYYY or MM/DD/YY
+  var usMatch=/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?/i.exec(str);
+  if(usMatch){
+    var m=+usMatch[1]-1,d=+usMatch[2],y=+usMatch[3];
+    if(y<100)y+=2000;
+    var hr=usMatch[4]?+usMatch[4]:0,min=usMatch[5]?+usMatch[5]:0;
+    var ap=usMatch[7];
+    if(ap){
+      if(ap.toUpperCase()==="PM"&&hr<12)hr+=12;
+      if(ap.toUpperCase()==="AM"&&hr===12)hr=0;
+    }
+    return new Date(y,m,d,hr,min);
+  }
+  var parsed=new Date(str);
+  if(!isNaN(parsed.getTime()))return parsed;
+  return null;
+}
 function fmt(d){var h=d.getHours(),ap=h>=12?"PM":"AM";h=h%12;if(!h)h=12;
   return (d.getMonth()+1)+"/"+d.getDate()+"/"+d.getFullYear()+" "+h+":"+String(d.getMinutes()).padStart(2,"0")+" "+ap}
 function lines(s){return s.split(/[\r\n]+/).map(tr).filter(Boolean)}
