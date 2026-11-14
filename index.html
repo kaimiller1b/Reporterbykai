@@ -5,13 +5,31 @@
      Netlify hosting facts for this site: static/SSR served via Netlify Edge. -->
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Freight Tools</title>
-<link rel="stylesheet" href="style.css"></head><body>
+<link rel="stylesheet" href="style.css">
+<script src="lib/xlsx.full.min.js"></script>
+<script src="lib/pdf.min.js"></script>
+</head><body>
 <h2>Freight Tools</h2>
-<div class="tabs"><button data-t="c" class="on">Table-maker</button><!-- Temporarily hidden: <button data-t="m">5min Minuer</button> --><button data-t="g">On-time</button><button data-t="f">GEGW</button><button data-t="mf">Monthly Reporter</button><button data-t="r">Late Reports</button><button data-t="lr">Add Late Reasons</button><!-- Temporarily hidden: <button data-t="d">Delivery Dates</button> --></div>
+<div class="tabs"><button data-t="c" class="on">Table-maker</button><!-- Temporarily hidden: <button data-t="m">5min Minuer</button> --><button data-t="g">On-time</button><button data-t="f">GEGW</button><button data-t="mf">Monthly Reporter</button><button data-t="r">Late Reports</button><button data-t="lr">Add Late Reasons</button><button data-t="db">Database</button><!-- Temporarily hidden: <button data-t="d">Delivery Dates</button> --></div>
 
 <section id="c">
-<p class="s">Paste raw rows from Excel. Output copies as Arial 10, centered.</p>
-<div>Day to include (same as GEGW): <input id="c-date" type="date"></div>
+<p class="s">Paste raw rows from Excel/board. Output copies as Arial 10, centered.</p>
+
+<div class="db-bar">
+  <div class="db-item">
+    <strong>FA2H2 Master:</strong>
+    <span id="c-master-status" class="badge badge-none">Checking...</span>
+    <button type="button" class="btn-xs btn-secondary" onclick="switchTab('db')">Manage</button>
+  </div>
+  <div class="db-item" style="margin-left:auto;">
+    <strong>One-Time (for selected date):</strong>
+    <span id="c-daily-status" class="badge badge-none">None</span>
+    <label class="file-btn-xs">Upload Daily XLSX <input type="file" id="c-daily-file-input" accept=".xlsx,.xls,.csv" style="display:none" onchange="handleDailyUpload(this)"></label>
+    <button type="button" id="c-daily-del-btn" class="btn-xs btn-danger" style="display:none;" onclick="deleteDailyForCurrentDate()">Delete Date Data</button>
+  </div>
+</div>
+
+<div>Day to include (same as GEGW): <input id="c-date" type="date" onchange="onCDateChange()"></div>
 <div role="group" aria-label="Table-maker time adjustment">Time adjustment: <button id="c-add-hour" class="time-toggle" type="button" aria-pressed="false" onclick="toggleCTime(1)">Add 1 hour: Off</button><button id="c-minus-hour" class="time-toggle" type="button" aria-pressed="false" onclick="toggleCTime(-1)">Subtract 1 hour: Off</button></div>
 <textarea id="c-in"></textarea>
 <button onclick="runC()">Convert</button><button onclick="cpC()">Copy output</button>
@@ -83,6 +101,35 @@
 <div id="g-w" class="w"></div>
 <textarea id="g-out" readonly></textarea>
 </section>
+
+<section id="db" hidden>
+<h3>Database & Schedules</h3>
+<p class="s">Master FA2H2 schedule & daily one-time load lists. All data is saved strictly inside your browser's private storage (IndexedDB) and is never sent to GitHub or any server.</p>
+
+<div class="db-card">
+  <h4>1. FA2H2 Master Schedule</h4>
+  <p class="s">Upload your FA2H2 PDF schedule. Automatically stores stops, PU/Del times, drive times, and origin/destination addresses by Trip ID.</p>
+  <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
+    <label class="file-btn">Upload FA2H2 PDF <input type="file" id="db-master-file-input" accept=".pdf" style="display:none" onchange="handleMasterUpload(this)"></label>
+    <button type="button" class="btn-sm" onclick="viewMasterScheduleModal()">View Loaded Trips</button>
+    <button type="button" class="btn-sm btn-danger" onclick="clearMasterScheduleConfirm()">Clear Master Schedule</button>
+  </div>
+  <div id="db-master-detail" style="margin-top:8px;font-size:13px;">Checking schedule...</div>
+</div>
+
+<div class="db-card">
+  <h4>2. One-Time Daily Load Lists</h4>
+  <p class="s">Upload a daily load list (.xlsx / .xls / .csv) for days when FA2H2 schedule is not up to date. Keyed by Load ID. You can choose the date during upload and delete it once you are done.</p>
+  <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
+    <label class="file-btn">Upload Daily XLSX <input type="file" id="db-daily-file-input" accept=".xlsx,.xls,.csv" style="display:none" onchange="handleDailyUpload(this)"></label>
+    <button type="button" class="btn-sm btn-danger" onclick="clearAllDailyConfirm()">Clear All Daily Data</button>
+  </div>
+  <div id="db-daily-list" style="margin-top:12px;"></div>
+</div>
+</section>
+
+<!-- Modal Container -->
+<div id="modal-container" style="display:none;"></div>
 
 <script src="app.js"></script></body></html>
 <script async src="/.netlify/scripts/ar" data-netlify-deploy-id="6add5603f3f63652b29ea6b8" data-netlify-site-id="04e2b981-6d1f-437a-a193-02683672f727" data-agent-runner-id="6add55bc9165980747fc5440"></script>

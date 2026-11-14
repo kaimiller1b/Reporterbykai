@@ -1,7 +1,12 @@
-var $=function(i){return document.getElementById(i)},tr=function(x){return x.trim()},ROWS=[];
-document.querySelectorAll(".tabs button").forEach(function(b){b.onclick=function(){
-  document.querySelectorAll(".tabs button").forEach(function(x){x.className=x==b?"on":""});
-  document.querySelectorAll("section").forEach(function(s){s.hidden=s.id!=b.dataset.t})}});
+var $=function(i){return document.getElementById(i)},tr=function(x){return (x||"").trim()},ROWS=[];
+
+function switchTab(t){
+  document.querySelectorAll(".tabs button").forEach(function(x){x.className=x.dataset.t===t?"on":""});
+  document.querySelectorAll("section").forEach(function(s){s.hidden=s.id!==t});
+  if(t==="db"||t==="c") refreshDbUI();
+}
+document.querySelectorAll(".tabs button").forEach(function(b){b.onclick=function(){switchTab(b.dataset.t)}});
+
 function parse(t){var rows=[],row=[],f="",q=false,ln=1,st=1;
   for(var i=0;i<t.length;i++){var c=t[i];
     if(q){if(c=='"'){if(t[i+1]=='"'){f+='"';i++}else q=false}else{if(c=="\n")ln++;f+=c}}
@@ -33,6 +38,641 @@ function cpH(rows,plain){var e=function(x){return String(x).replace(/&/g,"&amp;"
   else if(legacy())done(true);
   else text().then(function(){done(true)},function(){done(false)})}
 function cpT(id){var e=$(id),t=e.tagName=="TEXTAREA"?e.value:e.textContent;cpH(t.split("\n").map(function(l){return[l]}),t)}
+
+/* ========================================================
+   LOCAL DATABASE LAYER (IndexedDB with localStorage Fallback)
+   ======================================================== */
+var DB_NAME="FreightToolsDB",DB_VERSION=1,dbInstance=null;
+function getDB(){
+  if(dbInstance)return Promise.resolve(dbInstance);
+  return new Promise(function(resolve){
+    if(!window.indexedDB){resolve(null);return}
+    var req=indexedDB.open(DB_NAME,DB_VERSION);
+    req.onupgradeneeded=function(e){
+      var db=e.target.result;
+      if(!db.objectStoreNames.contains("master_trips"))db.createObjectStore("master_trips",{keyPath:"tripId"});
+      if(!db.objectStoreNames.contains("facilities"))db.createObjectStore("facilities",{keyPath:"nassCode"});
+      if(!db.objectStoreNames.contains("daily_loads")){
+        var ds=db.createObjectStore("daily_loads",{keyPath:"id"});
+        ds.createIndex("date","date",{unique:false});
+      }
+      if(!db.objectStoreNames.contains("meta"))db.createObjectStore("meta",{keyPath:"key"});
+    };
+    req.onsuccess=function(e){dbInstance=e.target.result;resolve(dbInstance)};
+    req.onerror=function(){resolve(null)};
+  });
+}
+function dbPut(storeName,item){
+  return getDB().then(function(db){
+    if(!db){
+      localStorage.setItem("ft_"+storeName+"_"+(item.tripId||item.id||item.nassCode||item.key),JSON.stringify(item));
+      return item;
+    }
+    return new Promise(function(res,rej){
+      var tx=db.transaction(storeName,"readwrite");
+      var req=tx.objectStore(storeName).put(item);
+      req.onsuccess=function(){res(item)};
+      req.onerror=function(e){rej(e)};
+    });
+  });
+}
+function dbBulkPut(storeName,items){
+  return getDB().then(function(db){
+    if(!db){
+      items.forEach(function(it){localStorage.setItem("ft_"+storeName+"_"+(it.tripId||it.id||it.nassCode||it.key),JSON.stringify(it))});
+      return items.length;
+    }
+    return new Promise(function(res,rej){
+      var tx=db.transaction(storeName,"readwrite");
+      var store=tx.objectStore(storeName);
+      items.forEach(function(it){store.put(it)});
+      tx.oncomplete=function(){res(items.length)};
+      tx.onerror=function(e){rej(e)};
+    });
+  });
+}
+function dbGetAll(storeName){
+  return getDB().then(function(db){
+    if(!db){
+      var prefix="ft_"+storeName+"_",out=[];
+      for(var k in localStorage){
+        if(k.indexOf(prefix)===0){
+          try{out.push(JSON.parse(localStorage.getItem(k)))}catch(x){}
+        }
+      }
+      return out;
+    }
+    return new Promise(function(res,rej){
+      var tx=db.transaction(storeName,"readonly");
+      var req=tx.objectStore(storeName).getAll();
+      req.onsuccess=function(){res(req.result||[])};
+      req.onerror=function(e){rej(e)};
+    });
+  });
+}
+function dbClear(storeName){
+  return getDB().then(function(db){
+    if(!db){
+      var prefix="ft_"+storeName+"_",toRem=[];
+      for(var k in localStorage){if(k.indexOf(prefix)===0)toRem.push(k)}
+      toRem.forEach(function(k){localStorage.removeItem(k)});
+      return;
+    }
+    return new Promise(function(res,rej){
+      var tx=db.transaction(storeName,"readwrite");
+      var req=tx.objectStore(storeName).clear();
+      req.onsuccess=function(){res()};
+      req.onerror=function(e){rej(e)};
+    });
+  });
+}
+function getDailyLoadsForDate(date){
+  return getDB().then(function(db){
+    if(!db){
+      return dbGetAll("daily_loads").then(function(all){return all.filter(function(x){return x.date===date})});
+    }
+    return new Promise(function(res,rej){
+      var tx=db.transaction("daily_loads","readonly");
+      var store=tx.objectStore("daily_loads");
+      var idx=store.index("date");
+      var req=idx.getAll(date);
+      req.onsuccess=function(){res(req.result||[])};
+      req.onerror=function(e){rej(e)};
+    });
+  });
+}
+function deleteDailyLoadsForDate(date){
+  return getDB().then(function(db){
+    if(!db){
+      return getDailyLoadsForDate(date).then(function(items){
+        items.forEach(function(it){localStorage.removeItem("ft_daily_loads_"+it.id)});
+      });
+    }
+    return new Promise(function(res,rej){
+      var tx=db.transaction("daily_loads","readwrite");
+      var store=tx.objectStore("daily_loads");
+      var idx=store.index("date");
+      var req=idx.openCursor(IDBKeyRange.only(date));
+      req.onsuccess=function(e){
+        var cursor=e.target.result;
+        if(cursor){cursor.delete();cursor.continue()}else res();
+      };
+      req.onerror=function(e){rej(e)};
+    });
+  });
+}
+
+/* ========================================================
+   DATE & TIME HELPERS
+   ======================================================== */
+function parseTimeComponents(timeStr){
+  var m=/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i.exec(timeStr||"");
+  if(!m)return{h:0,mn:0};
+  var h=+m[1],mn=+m[2],ap=m[4];
+  if(ap){
+    if(ap.toUpperCase()==="PM"&&h<12)h+=12;
+    if(ap.toUpperCase()==="AM"&&h===12)h=0;
+  }
+  return{h:h,mn:mn};
+}
+function buildDateFromTime(dateStr,timeStr){
+  var p=(dateStr||"").split("-");
+  if(p.length<3)return new Date();
+  var tm=parseTimeComponents(timeStr);
+  return new Date(+p[0],+p[1]-1,+p[2],tm.h,tm.mn);
+}
+function buildDelDate(puDate,tripHrs,delTimeStr){
+  var tm=parseTimeComponents(delTimeStr);
+  if(tripHrs&&tripHrs>0){
+    var approxMs=puDate.getTime()+Math.round(tripHrs*36e5);
+    var approxDate=new Date(approxMs);
+    return new Date(approxDate.getFullYear(),approxDate.getMonth(),approxDate.getDate(),tm.h,tm.mn);
+  }else{
+    var puM=puDate.getHours()*60+puDate.getMinutes();
+    var delM=tm.h*60+tm.mn;
+    var dayOffset=delM<puM?1:0;
+    return new Date(puDate.getFullYear(),puDate.getMonth(),puDate.getDate()+dayOffset,tm.h,tm.mn);
+  }
+}
+function parseCityState(str){
+  if(!str)return"";
+  var m=/([A-Za-z\s.'-]+),\s*([A-Z]{2})\b/.exec(str);
+  if(m){
+    var city=m[1].split(",").pop().trim();
+    return city+", "+m[2];
+  }
+  return str.trim();
+}
+
+/* ========================================================
+   FA2H2 MASTER PDF PARSER
+   ======================================================== */
+async function parseMasterPdfFile(file){
+  var arrayBuffer=await file.arrayBuffer();
+  var pdf=await pdfjsLib.getDocument({data:arrayBuffer}).promise;
+  var allLines=[];
+  for(var pageNum=1;pageNum<=pdf.numPages;pageNum++){
+    var page=await pdf.getPage(pageNum);
+    var content=await page.getTextContent();
+    var items=content.items;
+    if(!items||!items.length)continue;
+    var linesMap={};
+    for(var i=0;i<items.length;i++){
+      var it=items[i];
+      if(!it.str||!it.str.trim())continue;
+      var y=Math.round(it.transform[5]/3.5)*3.5;
+      if(!linesMap[y])linesMap[y]=[];
+      linesMap[y].push({x:it.transform[4],str:it.str});
+    }
+    var ySorted=Object.keys(linesMap).map(Number).sort(function(a,b){return b-a});
+    for(var j=0;j<ySorted.length;j++){
+      var lineItems=linesMap[ySorted[j]].sort(function(a,b){return a.x-b.x});
+      var lineStr=lineItems.map(function(item){return item.str}).join(" ").replace(/\s+/g," ").trim();
+      if(lineStr)allLines.push(lineStr);
+    }
+  }
+  return processMasterLines(allLines);
+}
+
+function processMasterLines(linesList){
+  var facRe=/^(\S+)\s+(.+?)\s+(\d{5,10})\s+([A-Za-z\s.'-]+?)\s+([A-Z]{2})(?:\s+[\d\-() ]+)?$/;
+  var stopRe=/^(\S+)\s+(\d+)\s+(\S+)\s+(.+?)\s+(\d{2}:\d{2}(?::\d{2})?\s+[A-Z]{2})(?:\s+(\d+\s+min))?(?:\s+(\d{2}:\d{2}(?::\d{2})?\s+[A-Z]{2}))?.*$/;
+  var sumRe=/^(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)$/;
+
+  var facilities={};
+  var rawTrips={};
+  var currentTripId=null;
+  var expectSummary=false;
+
+  // Pass 1: Extract facilities directory
+  for(var i=0;i<linesList.length;i++){
+    var mf=facRe.exec(linesList[i]);
+    if(mf){
+      var code=mf[1],facAddr=mf[2],zip=mf[3],city=mf[4],state=mf[5];
+      var cityTitle=city.trim().split(/\s+/).map(function(w){return w.charAt(0).toUpperCase()+w.slice(1).toLowerCase()}).join(" ");
+      facilities[code]={nassCode:code,cityState:cityTitle+", "+state,facility:facAddr,zip:zip,city:cityTitle,state:state};
+    }
+  }
+
+  // Pass 2: Extract trips and stops
+  for(var j=0;j<linesList.length;j++){
+    var line=linesList[j];
+    if(line.indexOf("Trip Miles Trip Hrs")>=0){
+      expectSummary=true;
+      var sameLineMatch=/(\d+\.\d+)\s+(\d+\.\d+)\s+(\d+\.\d+)/.exec(line);
+      if(sameLineMatch&&currentTripId&&rawTrips[currentTripId]){
+        rawTrips[currentTripId].tripMiles=parseFloat(sameLineMatch[1]);
+        rawTrips[currentTripId].tripHrs=parseFloat(sameLineMatch[2]);
+        expectSummary=false;
+      }
+      continue;
+    }
+    if(expectSummary){
+      var ms=sumRe.exec(line);
+      if(ms&&currentTripId&&rawTrips[currentTripId]){
+        rawTrips[currentTripId].tripMiles=parseFloat(ms[1]);
+        rawTrips[currentTripId].tripHrs=parseFloat(ms[2]);
+      }
+      expectSummary=false;
+      continue;
+    }
+    var mStop=stopRe.exec(line);
+    if(mStop){
+      var tid=mStop[1],snum=+mStop[2],nass=mStop[3],fac=mStop[4],t1=mStop[5],lu=mStop[6],t2=mStop[7];
+      if(!rawTrips[tid])rawTrips[tid]={tripId:tid,stops:[]};
+      currentTripId=tid;
+      rawTrips[tid].stops.push({
+        stopNum:snum,
+        nassCode:nass,
+        facility:fac,
+        time1:t1,
+        time2:t2,
+        loadUnload:lu
+      });
+    }
+  }
+
+  // Format finalized trips
+  var finalTrips={};
+  for(var id in rawTrips){
+    var t=rawTrips[id];
+    if(!t.stops||!t.stops.length)continue;
+    t.stops.sort(function(a,b){return a.stopNum-b.stopNum});
+    var sFirst=t.stops[0];
+    var sLast=t.stops[t.stops.length-1];
+    var origCode=sFirst.nassCode;
+    var destCode=sLast.nassCode;
+    var origCity=(facilities[origCode]&&facilities[origCode].cityState)||sFirst.facility;
+    var destCity=(facilities[destCode]&&facilities[destCode].cityState)||sLast.facility;
+    finalTrips[id]={
+      tripId:id,
+      stops:t.stops,
+      originCityState:origCity,
+      destCityState:destCity,
+      lane:origCity+"-"+destCity,
+      puTimeStr:sFirst.time1,
+      departTimeStr:sFirst.time2||sFirst.time1,
+      delTimeStr:sLast.time1,
+      tripHrs:t.tripHrs||0,
+      tripMiles:t.tripMiles||0
+    };
+  }
+  return{trips:finalTrips,facilities:facilities};
+}
+
+/* ========================================================
+   ONE-TIME DAILY XLSX PARSER
+   ======================================================== */
+async function parseDailyXlsxFile(file){
+  var arrayBuffer=await file.arrayBuffer();
+  var wb=XLSX.read(arrayBuffer,{type:'array',cellDates:true});
+  var firstSheetName=wb.SheetNames[0];
+  var sheet=wb.Sheets[firstSheetName];
+  var rawRows=XLSX.utils.sheet_to_json(sheet,{header:1,raw:false,dateNF:'yyyy-mm-dd hh:mm'});
+  if(!rawRows||rawRows.length<2)throw new Error("File has no data rows.");
+
+  var headers=rawRows[0].map(function(h){return String(h||"").trim()});
+  var findCol=function(candidates){
+    for(var i=0;i<headers.length;i++){
+      var h=headers[i].toLowerCase();
+      if(candidates.some(function(c){return h===c.toLowerCase()||h.indexOf(c.toLowerCase())>=0}))return i;
+    }
+    return -1;
+  };
+
+  var loadCol=findCol(["load #","load#","load id","load_id","load"]);
+  var tripCol=findCol(["work order#","work order","trip #","trip id","trip"]);
+  var statusCol=findCol(["status"]);
+  var shipDateCol=findCol(["ship date","pu date","pickup date"]);
+  var delDateCol=findCol(["del date","delivery date"]);
+  var sCityCol=findCol(["s. city","s city","shipper city","origin city"]);
+  var sStateCol=findCol(["s. state","s state","shipper state","origin state"]);
+  var dCityCol=findCol(["d. city","d city","del city","dest city"]);
+  var dStateCol=findCol(["d. state","d state","del state","dest state"]);
+  var sLocCol=findCol(["ship location","shipper location","origin"]);
+  var dLocCol=findCol(["del location","consignee location","destination"]);
+
+  if(loadCol<0)throw new Error("Could not find 'Load #' column in file.");
+
+  var rowsByDate={};
+  for(var r=1;r<rawRows.length;r++){
+    var row=rawRows[r];
+    if(!row||!row[loadCol])continue;
+    var loadId=String(row[loadCol]).trim();
+    if(!loadId)continue;
+
+    var shipDateRaw=shipDateCol>=0?row[shipDateCol]:"";
+    var puDate=toDate(shipDateRaw);
+    if(!puDate)continue;
+
+    var dateKey=puDate.getFullYear()+"-"+String(puDate.getMonth()+1).padStart(2,"0")+"-"+String(puDate.getDate()).padStart(2,"0");
+    if(!rowsByDate[dateKey])rowsByDate[dateKey]=[];
+
+    var tripId=tripCol>=0?String(row[tripCol]||"").trim():"";
+    var status=statusCol>=0?String(row[statusCol]||"").trim():"";
+    var delDateRaw=delDateCol>=0?row[delDateCol]:"";
+    var delDate=toDate(delDateRaw)||puDate;
+
+    var origin="";
+    if(sCityCol>=0&&sStateCol>=0&&row[sCityCol]&&row[sStateCol]){
+      origin=String(row[sCityCol]).trim()+", "+String(row[sStateCol]).trim();
+    }else if(sLocCol>=0&&row[sLocCol]){
+      origin=parseCityState(String(row[sLocCol]));
+    }
+
+    var dest="";
+    if(dCityCol>=0&&dStateCol>=0&&row[dCityCol]&&row[dStateCol]){
+      dest=String(row[dCityCol]).trim()+", "+String(row[dStateCol]).trim();
+    }else if(dLocCol>=0&&row[dLocCol]){
+      dest=parseCityState(String(row[dLocCol]));
+    }
+
+    var lane=(origin&&dest)?(origin+"-"+dest):"";
+
+    rowsByDate[dateKey].push({
+      id:dateKey+"_"+loadId,
+      date:dateKey,
+      loadId:loadId,
+      tripId:tripId,
+      status:status,
+      origin:origin,
+      dest:dest,
+      lane:lane,
+      puDate:puDate.toISOString(),
+      delDate:delDate.toISOString()
+    });
+  }
+  return rowsByDate;
+}
+
+/* ========================================================
+   MODAL & UI MANAGEMENT
+   ======================================================== */
+function promptDateSelection(rowsByDate){
+  return new Promise(function(resolve){
+    var dates=Object.keys(rowsByDate).sort();
+    var currCDate=$("c-date").value;
+    var defaultDate=dates.indexOf(currCDate)>=0?currCDate:dates[dates.length-1];
+
+    var html='<div class="modal-backdrop">'+
+      '<div class="modal-box">'+
+        '<div class="modal-header"><h3>Select Date for One-Time Load List</h3><button type="button" class="btn-xs btn-secondary" onclick="closeModal(null)">&times;</button></div>'+
+        '<div class="modal-body">'+
+          '<p class="s">This file contains loads across multiple dates. Please select which date to import for one-time use:</p>'+
+          '<div style="margin:12px 0;">'+
+            dates.map(function(d){
+              var count=rowsByDate[d].length;
+              var checked=d===defaultDate?'checked':'';
+              return '<label style="display:block;margin:10px 0;font-size:14px;cursor:pointer;">'+
+                '<input type="radio" name="opt-date" value="'+d+'" '+checked+'> '+
+                '<strong>'+d+'</strong> ('+count+' loads)'+
+              '</label>';
+            }).join('')+
+          '</div>'+
+        '</div>'+
+        '<div class="modal-footer">'+
+          '<button type="button" class="btn-secondary" onclick="closeModal(null)">Cancel</button>'+
+          '<button type="button" onclick="confirmDateSelection()">Import Selected Date</button>'+
+        '</div>'+
+      '</div>'+
+    '</div>';
+
+    $("modal-container").innerHTML=html;
+    $("modal-container").style.display="block";
+    window._dateModalResolve=resolve;
+  });
+}
+
+function closeModal(val){
+  $("modal-container").style.display="none";
+  $("modal-container").innerHTML="";
+  if(window._dateModalResolve){
+    window._dateModalResolve(val);
+    window._dateModalResolve=null;
+  }
+}
+
+function confirmDateSelection(){
+  var radios=document.getElementsByName("opt-date");
+  var sel=null;
+  for(var i=0;i<radios.length;i++){if(radios[i].checked){sel=radios[i].value;break}}
+  closeModal(sel);
+}
+
+async function viewMasterScheduleModal(){
+  var trips=await dbGetAll("master_trips");
+  if(!trips||!trips.length){
+    alert("No master schedule loaded yet. Please upload a FA2H2 PDF schedule first.");
+    return;
+  }
+  trips.sort(function(a,b){
+    var x=parseFloat(a.tripId),y=parseFloat(b.tripId);
+    return(isNaN(x)||isNaN(y))?String(a.tripId).localeCompare(String(b.tripId),undefined,{numeric:true}):x-y;
+  });
+
+  var rowsHtml=trips.map(function(t){
+    return '<tr>'+
+      '<td><strong>'+t.tripId+'</strong></td>'+
+      '<td>'+(t.lane||'-')+'</td>'+
+      '<td>'+(t.puTimeStr||'-')+'</td>'+
+      '<td>'+(t.departTimeStr||'-')+'</td>'+
+      '<td>'+(t.delTimeStr||'-')+'</td>'+
+      '<td>'+(t.tripHrs?t.tripHrs+' hrs':'-')+'</td>'+
+    '</tr>';
+  }).join('');
+
+  var html='<div class="modal-backdrop">'+
+    '<div class="modal-box" style="max-width:800px;">'+
+      '<div class="modal-header"><h3>FA2H2 Master Schedule ('+trips.length+' Trips)</h3><button type="button" class="btn-xs btn-secondary" onclick="closeModal()">&times;</button></div>'+
+      '<div class="modal-body" style="max-height:60vh;">'+
+        '<table class="db-table">'+
+          '<thead><tr><th>Trip ID</th><th>Lane</th><th>PU Time</th><th>Depart Time</th><th>Del Time</th><th>Duration</th></tr></thead>'+
+          '<tbody>'+rowsHtml+'</tbody>'+
+        '</table>'+
+      '</div>'+
+      '<div class="modal-footer">'+
+        '<button type="button" onclick="closeModal()">Close</button>'+
+      '</div>'+
+    '</div>'+
+  '</div>';
+
+  $("modal-container").innerHTML=html;
+  $("modal-container").style.display="block";
+}
+
+async function refreshDbUI(){
+  var masterTrips=await dbGetAll("master_trips");
+  var masterCount=masterTrips?masterTrips.length:0;
+  var metaArr=await dbGetAll("meta");
+  var masterMeta=metaArr.find(function(m){return m.key==="master_info"});
+
+  var masterStatusEl=$("c-master-status");
+  var masterDetailEl=$("db-master-detail");
+  if(masterCount>0){
+    if(masterStatusEl){
+      masterStatusEl.className="badge badge-ok";
+      masterStatusEl.textContent=masterCount+" Trips Loaded";
+    }
+    if(masterDetailEl){
+      var updatedStr=masterMeta&&masterMeta.updated?new Date(masterMeta.updated).toLocaleString():"Active";
+      masterDetailEl.innerHTML="<strong>Schedule loaded:</strong> "+masterCount+" trips ("+(masterMeta&&masterMeta.facilitiesCount?masterMeta.facilitiesCount:0)+" facilities). Last updated: "+updatedStr;
+    }
+  }else{
+    if(masterStatusEl){
+      masterStatusEl.className="badge badge-none";
+      masterStatusEl.textContent="None (Click Manage)";
+    }
+    if(masterDetailEl){
+      masterDetailEl.innerHTML="<em>No FA2H2 master schedule loaded. Click Upload FA2H2 PDF above to load.</em>";
+    }
+  }
+
+  var selDate=$("c-date")?$("c-date").value:"";
+  var dailyStatusEl=$("c-daily-status");
+  var dailyDelBtn=$("c-daily-del-btn");
+  if(selDate){
+    var forDate=await getDailyLoadsForDate(selDate);
+    if(forDate&&forDate.length>0){
+      if(dailyStatusEl){
+        dailyStatusEl.className="badge badge-active";
+        dailyStatusEl.textContent=forDate.length+" Loads for "+selDate;
+      }
+      if(dailyDelBtn)dailyDelBtn.style.display="inline-block";
+    }else{
+      if(dailyStatusEl){
+        dailyStatusEl.className="badge badge-none";
+        dailyStatusEl.textContent="None for "+selDate;
+      }
+      if(dailyDelBtn)dailyDelBtn.style.display="none";
+    }
+  }else{
+    if(dailyStatusEl){
+      dailyStatusEl.className="badge badge-none";
+      dailyStatusEl.textContent="Choose date";
+    }
+    if(dailyDelBtn)dailyDelBtn.style.display="none";
+  }
+
+  var allDaily=await dbGetAll("daily_loads");
+  var dailyListEl=$("db-daily-list");
+  if(dailyListEl){
+    if(!allDaily||!allDaily.length){
+      dailyListEl.innerHTML="<p class='s'><em>No one-time daily load lists loaded.</em></p>";
+    }else{
+      var dateCounts={};
+      allDaily.forEach(function(d){dateCounts[d.date]=(dateCounts[d.date]||0)+1});
+      var sortedDates=Object.keys(dateCounts).sort().reverse();
+      var listHtml='<table class="db-table"><thead><tr><th>Date</th><th>Loads Count</th><th>Action</th></tr></thead><tbody>'+
+        sortedDates.map(function(d){
+          return '<tr>'+
+            '<td><strong>'+d+'</strong></td>'+
+            '<td>'+dateCounts[d]+' loads</td>'+
+            '<td><button type="button" class="btn-xs btn-danger" onclick="deleteDailyDate(\''+d+'\')">Delete Date</button></td>'+
+          '</tr>';
+        }).join('')+
+      '</tbody></table>';
+      dailyListEl.innerHTML=listHtml;
+    }
+  }
+}
+
+function onCDateChange(){
+  refreshDbUI();
+}
+
+async function handleMasterUpload(input){
+  var file=input.files&&input.files[0];
+  if(!file)return;
+  if(!window.pdfjsLib){
+    alert("PDF library is not loaded. Please check lib/pdf.min.js.");
+    return;
+  }
+  var statusDetail=$("db-master-detail");
+  if(statusDetail)statusDetail.textContent="Parsing FA2H2 PDF schedule... Please wait.";
+
+  try{
+    var result=await parseMasterPdfFile(file);
+    await dbBulkPut("facilities",Object.values(result.facilities));
+    await dbBulkPut("master_trips",Object.values(result.trips));
+    await dbPut("meta",{
+      key:"master_info",
+      tripsCount:Object.keys(result.trips).length,
+      facilitiesCount:Object.keys(result.facilities).length,
+      updated:new Date().toISOString()
+    });
+    alert("Successfully loaded FA2H2 Master Schedule: "+Object.keys(result.trips).length+" trips, "+Object.keys(result.facilities).length+" facilities!");
+    refreshDbUI();
+  }catch(err){
+    console.error("PDF parse error",err);
+    alert("Error parsing PDF: "+err.message);
+    if(statusDetail)statusDetail.textContent="Error parsing PDF: "+err.message;
+  }finally{
+    input.value="";
+  }
+}
+
+async function handleDailyUpload(input){
+  var file=input.files&&input.files[0];
+  if(!file)return;
+  if(!window.XLSX){
+    alert("Excel (XLSX) library is not loaded.");
+    return;
+  }
+  try{
+    var rowsByDate=await parseDailyXlsxFile(file);
+    var dates=Object.keys(rowsByDate);
+    if(!dates.length){
+      alert("No valid load rows with ship dates found in file.");
+      return;
+    }
+    var chosenDate=dates[0];
+    if(dates.length>1){
+      chosenDate=await promptDateSelection(rowsByDate);
+      if(!chosenDate)return;
+    }
+    var loadsToSave=rowsByDate[chosenDate];
+    await dbBulkPut("daily_loads",loadsToSave);
+    if($("c-date"))$("c-date").value=chosenDate;
+    alert("Successfully loaded "+loadsToSave.length+" daily loads for "+chosenDate+"!");
+    refreshDbUI();
+  }catch(err){
+    console.error("XLSX parse error",err);
+    alert("Error parsing load list: "+err.message);
+  }finally{
+    input.value="";
+  }
+}
+
+async function deleteDailyForCurrentDate(){
+  var selDate=$("c-date")?$("c-date").value:"";
+  if(!selDate)return;
+  if(!confirm("Are you sure you want to delete one-time daily load data for "+selDate+"?"))return;
+  await deleteDailyLoadsForDate(selDate);
+  refreshDbUI();
+  alert("One-time data for "+selDate+" deleted.");
+}
+
+async function deleteDailyDate(date){
+  if(!confirm("Delete all one-time loads for date "+date+"?"))return;
+  await deleteDailyLoadsForDate(date);
+  refreshDbUI();
+}
+
+async function clearAllDailyConfirm(){
+  if(!confirm("Are you sure you want to clear ALL one-time daily load data?"))return;
+  await dbClear("daily_loads");
+  refreshDbUI();
+  alert("All one-time daily load data cleared.");
+}
+
+async function clearMasterScheduleConfirm(){
+  if(!confirm("Are you sure you want to clear the FA2H2 master schedule database?"))return;
+  await dbClear("master_trips");
+  await dbClear("facilities");
+  await dbClear("meta");
+  refreshDbUI();
+  alert("Master schedule cleared.");
+}
 
 /* ---------- Delivery dates ---------- */
 var DELIVERY_CARRIERS=["SALEM TRUCK RENTAL LLC","WRNR LLC","Lucky Freight LLC"];
@@ -66,34 +706,111 @@ function runD(){var out=[],warn=[];
     out.push([trip,load,deliveryLocation,dateOnly(date),driver].join(" "))});
   $("d-out").value=out.join("; ");$("d-w").textContent=warn.join("\n")}
 
-/* ---------- Converter ---------- */
+/* ========================================================
+   TABLE-MAKER CONVERTER (DB + FALLBACK)
+   ======================================================== */
 function toggleCTime(hours){var id=hours>0?"c-add-hour":"c-minus-hour",on=$(id).getAttribute("aria-pressed")!=="true";
   ["c-add-hour","c-minus-hour"].forEach(function(i){var b=$(i),active=i===id&&on;
     b.setAttribute("aria-pressed",String(active));
     b.textContent=(i==="c-add-hour"?"Add":"Subtract")+" 1 hour: "+(active?"On":"Off")})}
 function shiftCDate(d){var h=$("c-add-hour").getAttribute("aria-pressed")==="true"?1:$("c-minus-hour").getAttribute("aria-pressed")==="true"?-1:0;
   return d&&h?new Date(d.getTime()+h*36e5):d}
-function runC(){var warn=[];ROWS=[];
+
+async function runC(){
+  var warn=[];ROWS=[];
   var selectedDate=$("c-date").value;
   if(!selectedDate){$("c-out").value="";$("c-w").textContent="Choose a day to include (same date used in GEGW).";return}
-  var dayKey=selectedDate;
-  parse($("c-in").value).forEach(function(r){
-    var status=tr(r[4]||"");
-    if(/cancelled|tonu/i.test(status)){warn.push("load "+tr(r[1]||"")+" was removed : "+status);return}
-    var ne=r.map(tr).filter(Boolean);if(ne.length<5)return;
-    var trip=tr(r[0]),load=tr(r[1]),pick=tr(r[2]),sched=shiftCDate(toDate(r[3]));
-    if(!sched){warn.push("Line "+r.line+" (trip "+trip+"): couldn't parse, skipped.");return}
-    var scheduledKey=sched.getFullYear()+"-"+String(sched.getMonth()+1).padStart(2,"0")+"-"+String(sched.getDate()).padStart(2,"0");
-    if(scheduledKey!==dayKey)return;
-    var dests=lines(ne[ne.length-2]),dates=lines(ne[ne.length-1]).map(function(s){return shiftCDate(toDate(s))});
-    if(!dests.length||!dates.length||dates.some(function(d){return !d})){warn.push("Line "+r.line+" (trip "+trip+"): couldn't parse, skipped.");return}
-    var k=Math.min(dests.length,dates.length)-1;
-    if(dests.length!==dates.length)warn.push("Line "+r.line+" (trip "+trip+"): destination/date counts differ. Check it.");
-    var nz=function(s){return s.toLowerCase().replace(/\s+/g," ")};
-    if(nz(dests[k])===nz(pick)){if(k>0)k--;else warn.push("Line "+r.line+" (trip "+trip+"): only destination equals pickup. Verify.")}
-    ROWS.push(["One Brokerage LLC","FA2H2",trip,load,pick+"-"+dests[k],fmt(sched),"","YES","",fmt(new Date(sched.getTime()+18e5)),"YES","",fmt(dates[k]),"YES"])});
+
+  var dailyLoadsArr=await getDailyLoadsForDate(selectedDate);
+  var dailyMap={};
+  dailyLoadsArr.forEach(function(d){dailyMap[d.loadId]=d});
+
+  var masterTripsArr=await dbGetAll("master_trips");
+  var masterMap={};
+  masterTripsArr.forEach(function(m){masterMap[m.tripId]=m});
+
+  var stats={onetime:0,master:0,board:0,removed:0};
+  var rawRows=parse($("c-in").value);
+
+  rawRows.forEach(function(r){
+    var rowStatus=tr(r[4]||"");
+    var isCancelled=r.some(function(cell){return/cancelled|tonu/i.test(cell)});
+    var trip=tr(r[0]||"");
+    var load=tr(r[1]||"");
+
+    if(isCancelled||/cancelled|tonu/i.test(rowStatus)){
+      warn.push("load "+(load||trip)+" was removed : "+(rowStatus||"Cancelled/TONU"));
+      stats.removed++;
+      return;
+    }
+
+    var lane="";
+    var schedPU=null;
+    var schedDepart=null;
+    var schedDel=null;
+
+    // 1. One-Time Daily Data (keyed by Load ID)
+    var ot=load?dailyMap[load]:null;
+    if(ot){
+      if(/cancelled|tonu/i.test(ot.status)){
+        warn.push("load "+load+" was removed : "+ot.status);
+        stats.removed++;
+        return;
+      }
+      lane=ot.lane;
+      schedPU=shiftCDate(new Date(ot.puDate));
+      schedDepart=new Date(schedPU.getTime()+18e5);
+      schedDel=shiftCDate(new Date(ot.delDate));
+      stats.onetime++;
+    }else if(trip&&masterMap[trip]){
+      // 2. Master FA2H2 Schedule (keyed by Trip ID)
+      var m=masterMap[trip];
+      lane=m.lane;
+      schedPU=shiftCDate(buildDateFromTime(selectedDate,m.puTimeStr));
+      schedDepart=new Date(schedPU.getTime()+18e5);
+      schedDel=shiftCDate(buildDelDate(schedPU,m.tripHrs,m.delTimeStr));
+      stats.master++;
+    }else{
+      // 3. Fallback to board row parsing
+      var ne=r.map(tr).filter(Boolean);
+      if(ne.length<5)return;
+      var pick=tr(r[2]||"");
+      var sched=shiftCDate(toDate(r[3]));
+      if(!sched){warn.push("Line "+r.line+" (trip "+trip+"): couldn't parse, skipped.");return}
+      var scheduledKey=sched.getFullYear()+"-"+String(sched.getMonth()+1).padStart(2,"0")+"-"+String(sched.getDate()).padStart(2,"0");
+      if(scheduledKey!==selectedDate)return;
+
+      var dests=lines(ne[ne.length-2]),dates=lines(ne[ne.length-1]).map(function(s){return shiftCDate(toDate(s))});
+      if(!dests.length||!dates.length||dates.some(function(d){return !d})){warn.push("Line "+r.line+" (trip "+trip+"): couldn't parse, skipped.");return}
+      var k=Math.min(dests.length,dates.length)-1;
+      if(dests.length!==dates.length)warn.push("Line "+r.line+" (trip "+trip+"): destination/date counts differ. Check it.");
+      var nz=function(s){return s.toLowerCase().replace(/\s+/g," ")};
+      if(nz(dests[k])===nz(pick)){if(k>0)k--;else warn.push("Line "+r.line+" (trip "+trip+"): only destination equals pickup. Verify.")}
+
+      lane=pick+"-"+dests[k];
+      schedPU=sched;
+      schedDepart=new Date(sched.getTime()+18e5);
+      schedDel=dates[k];
+      stats.board++;
+      warn.push("Line "+r.line+" (trip "+trip+", load "+load+"): not in DB, used board data.");
+    }
+
+    if(lane&&schedPU&&schedDepart&&schedDel){
+      ROWS.push(["One Brokerage LLC","FA2H2",trip,load,lane,fmt(schedPU),"","YES","",fmt(schedDepart),"YES","",fmt(schedDel),"YES"]);
+    }
+  });
+
   ROWS.sort(function(a,b){var x=parseFloat(a[2]),y=parseFloat(b[2]);return(isNaN(x)||isNaN(y))?String(a[2]).localeCompare(String(b[2]),undefined,{numeric:true}):x-y});
-  $("c-out").value=ROWS.map(function(r){return r.join("\t")}).join("\n");$("c-w").textContent=warn.join("\n")}
+  $("c-out").value=ROWS.map(function(r){return r.join("\t")}).join("\n");
+
+  var summaryMsg="Converted "+ROWS.length+" load(s) for "+selectedDate+" ("+
+    stats.master+" from FA2H2 Master, "+
+    stats.onetime+" from One-Time XLSX"+
+    (stats.board?", "+stats.board+" from board fallback":"")+
+    (stats.removed?", "+stats.removed+" removed":"")+").";
+
+  $("c-w").textContent=summaryMsg+(warn.length?"\n"+warn.join("\n"):"");
+}
 function cpC(){cpH(ROWS,$("c-out").value)}
 
 /* ---------- GEGW report ---------- */
@@ -113,7 +830,6 @@ function runReport(monthly){var prefix=monthly?"mf":"f",rows=parse($(prefix+"-in
     if(id){if(seen[id])warn.push("Line "+r.line+": duplicate load number "+id+" (also line "+seen[id]+").");else seen[id]=r.line}
     var pr=[];f.forEach(function(x,i){if(x!=="YES"&&x!=="NO")return;
       var rawA=f[i-2]||"",rawB=f[i-1]||"";
-      // Warn if Excel stored a bare time with no date (shows as 12/30/1899)
       if(/\b1[89]\d\d\b/.test(rawA)||/\b1[89]\d\d\b/.test(rawB)){
         var bad=/\b1[89]\d\d\b/.test(rawA)?rawA:rawB;
         warn.push("Line "+r.line+": "+nm[pr.length]+" date looks like a bare time with no date ("+bad+"). Fix in Excel.")}
@@ -123,7 +839,6 @@ function runReport(monthly){var prefix=monthly?"mf":"f",rows=parse($(prefix+"-in
       if(fl[stage]!=="NO")return;
       var times=pr[stage];
       if(!times){warn.push("Line "+r.line+": "+nm[stage]+" flagged NO but times are missing/unreadable; excluded from lateness buckets.");return}
-      // Pickup: planned=times[0], actual=times[1]. Delivery: actual=times[0], planned=times[1].
       var d=Math.round((stage?times[0]-times[1]:times[1]-times[0])/6e4);
       if(d<=0){warn.push("Line "+r.line+": "+nm[stage]+" flagged NO but delay is on time or early; excluded from lateness buckets.");return}
       buckets[k][d<=15?0:d<=30?1:d<60?2:d<180?3:4]++});
@@ -164,7 +879,6 @@ function runR(){var car={},P=[],D=[],ck=[],hasTracker=!!tr($("r-in2").value);
     nos.forEach(function(s){
       if(!R.length){s.r="(none in data)";return}
       var k=Math.min(used,R.length-1);
-      // A later late-departure reason belongs to delivery, not the pickup/departure group.
       if(s.n==="pickup"&&k>0&&/^late\s+departure$/i.test(R[k])){s.r=R[0];return}
       s.r=R[k];
       if(used>=R.length&&s.n==="delivery")ck.push(tag+": reason reused for "+s.n+" ("+s.r+").");
@@ -270,3 +984,13 @@ function runM(){var warn=[],ch=0;MGRID=[];
   $("m-out").value=MGRID.map(function(f){return f.map(qt).join("\t")}).join("\n");
   $("m-w").textContent=(MGRID.length?ch+" actual time(s) adjusted.\n":"")+warn.join("\n")}
 function cpM(){cpH(MGRID,$("m-out").value)}
+
+/* ========================================================
+   INITIALIZATION
+   ======================================================== */
+if(window.pdfjsLib){
+  pdfjsLib.GlobalWorkerOptions.workerSrc="lib/pdf.worker.min.js";
+}
+getDB().then(function(){
+  refreshDbUI();
+});
