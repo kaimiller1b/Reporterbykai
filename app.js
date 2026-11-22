@@ -1025,6 +1025,281 @@ function runM(){var warn=[],ch=0;MGRID=[];
 function cpM(){cpH(MGRID,$("m-out").value)}
 
 /* ========================================================
+   PRIOR PU TOOL
+   ======================================================== */
+var DEFAULT_UPDATERS = "Mack/Steve/Dior\n@Bryan_Update1\n\nDaniel/Aaron/Oscar/Anthony\n@russell_stone1 @Winters_Eth\n\nTeo, Jacky, Vincent\n@Lucas_morgaan\n\nMike, Simon, Ozzy\n@Richard_Johnsonnn\n\nZack/Thomas, Zachary\n@Floyd_upd\n\nAlan/Ace/Hunter\n@Walterdispatch";
+var INSIDE_CARRIERS = ["salem truck rental llc", "wrnr llc", "lucky freight llc"];
+var PHONE_RE = /(?:\(\d{3}\)|\d{3})[-.\s]?\d{3}[-.\s]?\d{4}/;
+
+function escapeHtml(s){
+  return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+
+function parseUpdatersText(text){
+  var lines = (text||"").split(/[\r\n]+/);
+  var mapping = {};
+  var currentDispatchers = [];
+  for(var i=0; i<lines.length; i++){
+    var l = tr(lines[i]);
+    if(!l) continue;
+    if(l.indexOf("@") >= 0){
+      var tags = l.split(/\s+/).filter(function(w){ return w.indexOf("@") >= 0; }).join(" ");
+      if(currentDispatchers.length && tags){
+        for(var j=0; j<currentDispatchers.length; j++){
+          mapping[currentDispatchers[j].toLowerCase()] = tags;
+        }
+        currentDispatchers = [];
+      }
+    }else{
+      var raw = l.split(/[/,]/);
+      for(var k=0; k<raw.length; k++){
+        var name = tr(raw[k]);
+        if(name) currentDispatchers.push(name);
+      }
+    }
+  }
+  return mapping;
+}
+
+function formatCarrierName(c){
+  var clean = tr(c).replace(/\s+/g, " ");
+  var noSuffix = clean.replace(/,?\s*\b(LLC|INC|CORP|CO)\b\.?/gi, "").trim();
+  if(noSuffix){
+    return noSuffix.split(" ").map(function(w){
+      if(/^[A-Z0-9]{2,4}$/.test(w)) return w;
+      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+    }).join(" ");
+  }
+  return clean;
+}
+
+function initPriorPU(){
+  var saved = localStorage.getItem("ft_updater_list");
+  var el = $("pu-updaters");
+  if(el){
+    el.value = saved || DEFAULT_UPDATERS;
+    el.oninput = function(){ localStorage.setItem("ft_updater_list", el.value); };
+  }
+}
+
+function resetDefaultUpdaters(){
+  var el = $("pu-updaters");
+  if(el){
+    el.value = DEFAULT_UPDATERS;
+    localStorage.setItem("ft_updater_list", DEFAULT_UPDATERS);
+  }
+}
+
+function runPU(){
+  var rawText = $("pu-in").value;
+  var rows = parse(rawText);
+  var updaterText = $("pu-updaters").value;
+  localStorage.setItem("ft_updater_list", updaterText);
+  var updaterMap = parseUpdatersText(updaterText);
+
+  var laneDeptLoads = [];
+  var insideByUpdater = {};
+  var insideUnassigned = [];
+  var outsideByCarrier = {};
+
+  rows.forEach(function(r){
+    var loadId = null;
+    if(r.length > 1 && /^\d{8,9}$/.test(tr(r[1]))){
+      loadId = tr(r[1]);
+    }else{
+      for(var i=0; i<r.length; i++){
+        var m = /\b\d{8,9}\b/.exec(tr(r[i]));
+        if(m){ loadId = m[0]; break; }
+      }
+    }
+    if(!loadId && r.length > 1 && tr(r[1])) loadId = tr(r[1]);
+    if(!loadId) return;
+
+    var isLaneDept = r.some(function(c){ return /lane\s*department/i.test(c); });
+
+    var phoneIdx = -1;
+    for(var j=0; j<r.length; j++){
+      if(PHONE_RE.test(r[j])){
+        phoneIdx = j;
+        break;
+      }
+    }
+
+    var carrier = "";
+    var dispatcher = "";
+
+    if(phoneIdx >= 0 && phoneIdx + 1 < r.length){
+      carrier = tr(r[phoneIdx + 1]);
+      var trailing = r.slice(phoneIdx + 2).map(tr).filter(Boolean);
+      if(trailing.length){
+        var last = trailing[trailing.length - 1];
+        if(/lane\s*department/i.test(last)){
+          isLaneDept = true;
+        }else{
+          dispatcher = last;
+        }
+      }
+    }else{
+      var nonBlank = r.map(tr).filter(Boolean);
+      if(nonBlank.length >= 2){
+        var lastEl = nonBlank[nonBlank.length - 1];
+        if(/lane\s*department/i.test(lastEl)){
+          isLaneDept = true;
+          carrier = nonBlank[nonBlank.length - 2];
+        }else if(INSIDE_CARRIERS.some(function(ic){ return lastEl.toLowerCase().indexOf(ic) >= 0; })){
+          carrier = lastEl;
+        }else if(nonBlank.length >= 3 && INSIDE_CARRIERS.some(function(ic){ return nonBlank[nonBlank.length - 2].toLowerCase().indexOf(ic) >= 0; })){
+          carrier = nonBlank[nonBlank.length - 2];
+          dispatcher = lastEl;
+        }else{
+          carrier = lastEl;
+        }
+      }
+    }
+
+    var isInside = INSIDE_CARRIERS.some(function(ic){ return carrier.toLowerCase().indexOf(ic) >= 0; });
+
+    if(isLaneDept){
+      laneDeptLoads.push(loadId);
+    }else if(isInside){
+      var tag = dispatcher ? updaterMap[dispatcher.toLowerCase()] : null;
+      if(tag){
+        if(!insideByUpdater[tag]) insideByUpdater[tag] = [];
+        insideByUpdater[tag].push(loadId);
+      }else{
+        insideUnassigned.push({ loadId: loadId, dispatcher: dispatcher });
+      }
+    }else{
+      var cName = formatCarrierName(carrier) || "Outside Carrier";
+      if(!outsideByCarrier[cName]) outsideByCarrier[cName] = [];
+      outsideByCarrier[cName].push(loadId);
+    }
+  });
+
+  var cards = [];
+
+  // 1. Lane department
+  if(laneDeptLoads.length){
+    var laneMsg = "Lane department:\n" + laneDeptLoads.join("\n") + "\nHow far from PU? @justcallme_kevin @NathanCohen03";
+    cards.push({
+      title: "Lane Department (" + laneDeptLoads.length + " load" + (laneDeptLoads.length>1?"s":"") + ")",
+      text: laneMsg,
+      tag: "@justcallme_kevin @NathanCohen03"
+    });
+  }
+
+  // 2. Inside by updater
+  var updaterTags = Object.keys(insideByUpdater);
+  updaterTags.forEach(function(tag){
+    var lds = insideByUpdater[tag];
+    var insideMsg = "Inside:\n" + lds.join("\n") + "\nHow far from PU? " + tag;
+    cards.push({
+      title: "Inside: " + tag + " (" + lds.length + " load" + (lds.length>1?"s":"") + ")",
+      text: insideMsg,
+      tag: tag
+    });
+  });
+
+  // 3. Inside unassigned
+  if(insideUnassigned.length){
+    var unassignedIds = insideUnassigned.map(function(u){ return u.loadId; });
+    var unassignedDetails = insideUnassigned.map(function(u){ return u.loadId + (u.dispatcher ? " (" + u.dispatcher + ")" : ""); }).join(", ");
+    var unassignedMsg = "Inside:\n" + unassignedIds.join("\n") + "\nHow far from PU?";
+    cards.push({
+      title: "Inside: Unassigned (" + insideUnassigned.length + " load" + (insideUnassigned.length>1?"s":"") + " - " + unassignedDetails + ")",
+      text: unassignedMsg,
+      tag: "Unassigned"
+    });
+  }
+
+  // 4. Outside carriers
+  var outsideCarriers = Object.keys(outsideByCarrier);
+  outsideCarriers.forEach(function(cName){
+    var lds = outsideByCarrier[cName];
+    var outsideMsg = cName + ":\n" + lds.join("\n") + "\nHow far from PU?";
+    cards.push({
+      title: "Outside: " + cName + " (" + lds.length + " load" + (lds.length>1?"s":"") + ")",
+      text: outsideMsg,
+      tag: ""
+    });
+  });
+
+  var container = $("pu-out-container");
+  if(!cards.length){
+    container.innerHTML = "<p class='s'><em>No loads recognized. Make sure rows are pasted in standard board format.</em></p>";
+    $("pu-w").textContent = "";
+    $("pu-cp-all").style.display = "none";
+    return;
+  }
+
+  window._lastPuCards = cards;
+  $("pu-cp-all").style.display = "inline-block";
+  $("pu-w").textContent = "Generated " + cards.length + " message box(es) across " + rows.length + " row(s).";
+
+  var html = cards.map(function(card, idx){
+    return '<div class="pu-card">' +
+      '<div class="pu-card-header">' +
+        '<span>' + escapeHtml(card.title) + '</span>' +
+        '<button type="button" class="btn-xs" onclick="copyCardText(this, ' + idx + ')">Copy Message</button>' +
+      '</div>' +
+      '<pre class="pu-card-text">' + escapeHtml(card.text) + '</pre>' +
+    '</div>';
+  }).join('');
+
+  container.innerHTML = html;
+}
+
+function copyCardText(btn, idx){
+  var card = window._lastPuCards && window._lastPuCards[idx];
+  var text = card ? card.text : (btn.closest(".pu-card") ? btn.closest(".pu-card").querySelector(".pu-card-text").textContent : "");
+  if(!text) return;
+  function markCopied(){
+    var orig = btn.dataset.l || btn.textContent;
+    btn.dataset.l = orig;
+    btn.textContent = "Copied!";
+    btn.style.background = "#15803d";
+    clearTimeout(btn._t);
+    btn._t = setTimeout(function(){ btn.textContent = orig; btn.style.background = ""; }, 1500);
+  }
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(markCopied, function(){
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      markCopied();
+    });
+  }else{
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    markCopied();
+  }
+}
+
+function copyAllPUMessages(){
+  if(!window._lastPuCards || !window._lastPuCards.length) return;
+  var allText = window._lastPuCards.map(function(c){ return c.text; }).join("\n\n--------------------\n\n");
+  var btn = $("pu-cp-all");
+  function markAllCopied(){
+    var orig = btn.dataset.l || btn.textContent;
+    btn.dataset.l = orig;
+    btn.textContent = "Copied All!";
+    btn.style.background = "#15803d";
+    clearTimeout(btn._t);
+    btn._t = setTimeout(function(){ btn.textContent = orig; btn.style.background = ""; }, 1500);
+  }
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(allText).then(markAllCopied);
+  }
+}
+
+/* ========================================================
    INITIALIZATION
    ======================================================== */
 if(window.pdfjsLib){
@@ -1032,4 +1307,5 @@ if(window.pdfjsLib){
 }
 getDB().then(function(){
   refreshDbUI();
+  initPriorPU();
 });

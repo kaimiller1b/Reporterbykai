@@ -10,7 +10,7 @@
 <script src="lib/pdf.min.js"></script>
 </head><body>
 <h2>Freight Tools</h2>
-<div class="tabs"><button data-t="c" class="on">Table-maker</button><!-- Temporarily hidden: <button data-t="m">5min Minuer</button> --><button data-t="g">On-time</button><button data-t="f">GEGW</button><button data-t="mf">Monthly Reporter</button><button data-t="r">Late Reports</button><button data-t="lr">Add Late Reasons</button><button data-t="db">Database</button><!-- Temporarily hidden: <button data-t="d">Delivery Dates</button> --></div>
+<div class="tabs"><button data-t="c" class="on">Table-maker</button><!-- Temporarily hidden: <button data-t="m">5min Minuer</button> --><button data-t="g">On-time</button><button data-t="f">GEGW</button><button data-t="mf">Monthly Reporter</button><button data-t="r">Late Reports</button><button data-t="lr">Add Late Reasons</button><button data-t="pu">Prior PU</button><button data-t="db">Database</button><!-- Temporarily hidden: <button data-t="d">Delivery Dates</button> --></div>
 
 <section id="c">
 <p class="s">Paste raw rows from Excel/board. Output copies as Arial 10, centered.</p>
@@ -100,6 +100,30 @@
 <button onclick="runG()">Recalculate</button><button onclick="cpG()">Copy output</button>
 <div id="g-w" class="w"></div>
 <textarea id="g-out" readonly></textarea>
+</section>
+
+<section id="pu" hidden>
+<p class="s">Paste loads yet to be picked up. Generates ready-to-send "How far from PU?" group chat messages for Inside updaters, Lane department, and Outside carriers.</p>
+<div style="display:grid;grid-template-columns:1fr;gap:12px;">
+  <div>
+    <h4>Input: Loads yet to be picked up</h4>
+    <textarea id="pu-in" placeholder="Paste board rows here..."></textarea>
+  </div>
+  <div>
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h4 style="margin:4px 0;">Updater Mapping (Dispatchers & Updaters)</h4>
+      <button type="button" class="btn-xs btn-secondary" onclick="resetDefaultUpdaters()">Reset Default</button>
+    </div>
+    <p class="s" style="margin:2px 0 6px;">Format: Dispatchers on one line, followed by @updater tag on the next line.</p>
+    <textarea id="pu-updaters" style="height:110px;font-size:11px;"></textarea>
+  </div>
+</div>
+<div style="margin:8px 0;">
+  <button onclick="runPU()">Generate Messages</button>
+  <button id="pu-cp-all" onclick="copyAllPUMessages()" style="display:none;" class="btn-secondary">Copy All Messages</button>
+</div>
+<div id="pu-w" class="w"></div>
+<div id="pu-out-container" style="margin-top:14px;"></div>
 </section>
 
 <section id="db" hidden>
