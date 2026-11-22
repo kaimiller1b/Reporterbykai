@@ -1061,6 +1061,30 @@ function parseUpdatersText(text){
   return mapping;
 }
 
+function findUpdaterTag(dispatcherStr, updaterMap){
+  if(!dispatcherStr || !updaterMap) return null;
+  var dClean = tr(dispatcherStr).toLowerCase();
+  if(!dClean) return null;
+
+  // 1. Direct exact match
+  if(updaterMap[dClean]) return updaterMap[dClean];
+
+  // 2. Split by slash, comma, &, and (e.g. "Zack / Thomas" -> ["zack", "thomas"])
+  var parts = dClean.split(/[/,&]|\band\b/);
+  for(var i=0; i<parts.length; i++){
+    var p = tr(parts[i]);
+    if(p && updaterMap[p]) return updaterMap[p];
+  }
+
+  // 3. Word boundary regex match (e.g. any mapped name inside the string)
+  for(var name in updaterMap){
+    var regex = new RegExp('\\b' + name.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&') + '\\b', 'i');
+    if(regex.test(dClean)) return updaterMap[name];
+  }
+
+  return null;
+}
+
 function formatCarrierName(c){
   var clean = tr(c).replace(/\s+/g, " ");
   var noSuffix = clean.replace(/,?\s*\b(LLC|INC|CORP|CO)\b\.?/gi, "").trim();
@@ -1162,7 +1186,7 @@ function runPU(){
     if(isLaneDept){
       laneDeptLoads.push(loadId);
     }else if(isInside){
-      var tag = dispatcher ? updaterMap[dispatcher.toLowerCase()] : null;
+      var tag = findUpdaterTag(dispatcher, updaterMap);
       if(tag){
         if(!insideByUpdater[tag]) insideByUpdater[tag] = [];
         insideByUpdater[tag].push(loadId);
