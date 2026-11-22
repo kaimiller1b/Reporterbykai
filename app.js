@@ -1030,6 +1030,20 @@ function cpM(){cpH(MGRID,$("m-out").value)}
 var DEFAULT_UPDATERS = "Mack/Steve/Dior\n@Bryan_Update1\n\nDaniel/Aaron/Oscar/Anthony\n@russell_stone1 @Winters_Eth\n\nTeo, Jacky, Vincent\n@Lucas_morgaan\n\nMike, Simon, Ozzy\n@Richard_Johnsonnn\n\nZack/Thomas, Zachary\n@Floyd_upd\n\nAlan/Ace/Hunter\n@Walterdispatch";
 var INSIDE_CARRIERS = ["salem truck rental llc", "wrnr llc", "lucky freight llc"];
 var PHONE_RE = /(?:\(\d{3}\)|\d{3})[-.\s]?\d{3}[-.\s]?\d{4}/;
+var CARRIER_SUFFIX_RE = /\b(LLC|INC|CORP|CO|TRANS|LOGISTICS|TRANSPORT|SERVICES|EXPRESS|TRUCKING|FREIGHT|CARRIER|LINES)\b/i;
+
+function isInvalidCarrier(s){
+  if(!s || !tr(s)) return true;
+  var val = tr(s);
+  if(/\b\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}\b/.test(val)) return true;
+  if(/\b\d{1,2}:\d{2}\b/.test(val)) return true;
+  if(/^\d+\s*mi(?:les)?$/i.test(val)) return true;
+  if(/^(open|open\s*-\s*spot|available|uncovered|covered|delayed|delivered|cancelled|tonu|rc sent|on time eta|late)\b/i.test(val)) return true;
+  if(/^[A-Za-z\s.'-]+,\s*[A-Z]{2}$/.test(val)) return true;
+  if(/^\d+$/.test(val)) return true;
+  if(/^(driver|none|n\/a|na|tbd|pending|null)$/i.test(val)) return true;
+  return false;
+}
 
 function escapeHtml(s){
   return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
@@ -1139,6 +1153,13 @@ function runPU(){
     if(!loadId && r.length > 1 && tr(r[1])) loadId = tr(r[1]);
     if(!loadId) return;
 
+    // Check if the row explicitly has an unsold / open status
+    var isUnsoldStatus = r.some(function(c){
+      var cl = tr(c).toLowerCase();
+      return cl === "open" || cl === "open - spot" || cl === "available" || cl === "uncovered";
+    });
+    if(isUnsoldStatus) return;
+
     var isLaneDept = r.some(function(c){ return /lane\s*department/i.test(c); });
 
     var phoneIdx = -1;
@@ -1152,36 +1173,63 @@ function runPU(){
     var carrier = "";
     var dispatcher = "";
 
-    if(phoneIdx >= 0 && phoneIdx + 1 < r.length){
-      carrier = tr(r[phoneIdx + 1]);
-      var trailing = r.slice(phoneIdx + 2).map(tr).filter(Boolean);
+    // 1. Check if any cell matches an inside carrier
+    for(var k=0; k<r.length; k++){
+      var cellK = tr(r[k]);
+      if(INSIDE_CARRIERS.some(function(ic){ return cellK.toLowerCase().indexOf(ic) >= 0; })){
+        carrier = cellK;
+        break;
+      }
+    }
+
+    // 2. Carrier resolution if not already found as inside carrier
+    if(!carrier){
+      if(phoneIdx >= 0 && phoneIdx + 1 < r.length){
+        var cand = tr(r[phoneIdx + 1]);
+        if(cand && !isInvalidCarrier(cand)){
+          carrier = cand;
+        }
+      }else{
+        // No phone found: search backwards for a valid carrier name with suffix
+        for(var k = r.length - 1; k >= 2; k--){
+          var cell = tr(r[k]);
+          if(cell && CARRIER_SUFFIX_RE.test(cell) && !isInvalidCarrier(cell)){
+            carrier = cell;
+            break;
+          }
+        }
+      }
+    }
+
+    // 3. Dispatcher / note extraction
+    if(phoneIdx >= 0){
+      var trailing = r.slice(phoneIdx + 1).map(tr).filter(Boolean);
+      for(var t=0; t<trailing.length; t++){
+        if(/lane\s*department/i.test(trailing[t])) isLaneDept = true;
+      }
       if(trailing.length){
         var last = trailing[trailing.length - 1];
-        if(/lane\s*department/i.test(last)){
-          isLaneDept = true;
-        }else{
+        if(!/lane\s*department/i.test(last) && last !== carrier && !isInvalidCarrier(last)){
           dispatcher = last;
         }
       }
     }else{
       var nonBlank = r.map(tr).filter(Boolean);
-      if(nonBlank.length >= 2){
+      if(nonBlank.length){
         var lastEl = nonBlank[nonBlank.length - 1];
         if(/lane\s*department/i.test(lastEl)){
           isLaneDept = true;
-          carrier = nonBlank[nonBlank.length - 2];
-        }else if(INSIDE_CARRIERS.some(function(ic){ return lastEl.toLowerCase().indexOf(ic) >= 0; })){
-          carrier = lastEl;
-        }else if(nonBlank.length >= 3 && INSIDE_CARRIERS.some(function(ic){ return nonBlank[nonBlank.length - 2].toLowerCase().indexOf(ic) >= 0; })){
-          carrier = nonBlank[nonBlank.length - 2];
+        }else if(lastEl !== carrier && !isInvalidCarrier(lastEl)){
           dispatcher = lastEl;
-        }else{
-          carrier = lastEl;
         }
       }
     }
 
-    var isInside = INSIDE_CARRIERS.some(function(ic){ return carrier.toLowerCase().indexOf(ic) >= 0; });
+    var isInside = carrier && INSIDE_CARRIERS.some(function(ic){ return carrier.toLowerCase().indexOf(ic) >= 0; });
+
+    // If no carrier was identified and not a lane department load, it is unsold - leave it!
+    if(!carrier && !isLaneDept) return;
+    if(carrier && isInvalidCarrier(carrier) && !isLaneDept) return;
 
     if(isLaneDept){
       laneDeptLoads.push(loadId);
@@ -1194,9 +1242,11 @@ function runPU(){
         insideUnassigned.push({ loadId: loadId, dispatcher: dispatcher });
       }
     }else{
-      var cName = formatCarrierName(carrier) || "Outside Carrier";
-      if(!outsideByCarrier[cName]) outsideByCarrier[cName] = [];
-      outsideByCarrier[cName].push(loadId);
+      var cName = formatCarrierName(carrier);
+      if(cName && !isInvalidCarrier(cName)){
+        if(!outsideByCarrier[cName]) outsideByCarrier[cName] = [];
+        outsideByCarrier[cName].push(loadId);
+      }
     }
   });
 
