@@ -861,7 +861,7 @@ function runReport(monthly){var prefix=monthly?"mf":"f",rows=parse($(prefix+"-in
     else if(date){var dp=date.split("/");date=new Date(+dp[2],+dp[0]-1,1).toLocaleString("en-US",{month:"long",year:"numeric"})}
   }else if(!date&&$("f-date").value){var q=$("f-date").value.split("-");date=q[1]+"/"+q[2]+"/"+q[0]}
   if(!date){$(prefix+"-out").value="";$(prefix+"-w").textContent=monthly?"Report month missing: paste a date as the first line or fill the month field.":"Report date missing: paste it as the first line or fill the date field.";return}
-  var N=0,y=[0,0,0],buckets=[[0,0,0,0,0],[0,0,0,0,0]],seen={},nm=["pickup","departure","delivery"];
+  var N=0,y=[0,0,0],buckets=[[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0]],seen={},nm=["pickup","departure","delivery"];
   rows.forEach(function(r){var f=r.map(tr),fl=f.filter(function(x){return x==="YES"||x==="NO"});
     if(fl.length!==3){warn.push("Line "+r.line+": bad row, "+fl.length+" flags found (need exactly 3).");return}
     N++;fl.forEach(function(x,i){if(x==="YES")y[i]++});
@@ -874,25 +874,28 @@ function runReport(monthly){var prefix=monthly?"mf":"f",rows=parse($(prefix+"-in
         warn.push("Line "+r.line+": "+nm[pr.length]+" date looks like a bare time with no date ("+bad+"). Fix in Excel.")}
       var a=toDate(rawA),b=toDate(rawB);
       if(i>=2&&a&&b){pr.push([a,b])}else pr.push(null)});
-    [0,2].forEach(function(stage,k){
+    [0,1,2].forEach(function(stage){
       if(fl[stage]!=="NO")return;
       var times=pr[stage];
       if(!times){warn.push("Line "+r.line+": "+nm[stage]+" flagged NO but times are missing/unreadable; excluded from lateness buckets.");return}
       var d=Math.round((stage?times[0]-times[1]:times[1]-times[0])/6e4);
       if(d<=0){warn.push("Line "+r.line+": "+nm[stage]+" flagged NO but delay is on time or early; excluded from lateness buckets.");return}
-      buckets[k][d<=15?0:d<=30?1:d<60?2:d<180?3:4]++});
+      buckets[stage][d<=15?0:d<=30?1:d<60?2:d<180?3:4]++});
     if(pr[0]&&pr[2]&&Math.max(pr[2][0],pr[2][1])<Math.min(pr[0][0],pr[0][1]))warn.push("Line "+r.line+": delivery is earlier than pickup.")});
   $(prefix+"-w").textContent=warn.join("\n");
   if(!N){$(prefix+"-out").value="";return}
   var pc=function(n){return(n/N*100).toFixed(2)+"%"};
   var labels=["0-15 min late","15-30 min late","30-1hr late","1+ hr late","3hr + late"];
-  $(prefix+"-out").value=["**GEGW loads "+(monthly?"monthly report ":"report ")+date+"**",
+  var sections=[["PU:",0],["Departure:",1],["Delivery:",2]];
+  var linesOut=["**GEGW loads "+(monthly?"monthly report ":"report ")+date+"**",
     y[0]+" out of "+N+" loads picked up on time **"+pc(y[0])+"**",
     y[1]+" out of "+N+" loads departed on time **"+pc(y[1])+"**",
-    y[2]+" out of "+N+" loads delivered on time **"+pc(y[2])+"**",
-    "", "PU:"]
-    .concat(labels.map(function(label,i){return label+": "+buckets[0][i]}),
-      ["", "Delivery:"],labels.map(function(label,i){return label+": "+buckets[1][i]})).join("\n")}
+    y[2]+" out of "+N+" loads delivered on time **"+pc(y[2])+"**"];
+  sections.forEach(function(sec){
+    linesOut.push("",sec[0]);
+    labels.forEach(function(label,i){linesOut.push(label+": "+buckets[sec[1]][i])});
+  });
+  $(prefix+"-out").value=linesOut.join("\n")}
 function runF(){runReport(false)}
 function runMF(){runReport(true)}
 
