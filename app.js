@@ -837,8 +837,8 @@ async function runC(){
       schedDel=shiftCDate(buildDelDate(schedPU,m.tripHrs,m.delTimeStr));
       stats.master++;
 
-      if(m.stops&&m.stops.length>=3){
-        hubWarn.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Master has "+m.stops.length+" stops (using last stop: "+mDest+") [Manual Check]");
+      if(m.stops&&m.stops.length>=4){
+        hubWarn.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Master has "+(m.stops.length-1)+" delivery stops ("+m.stops.length+" total stops; using last stop: "+mDest+") [Manual Check]");
       }
     }else{
       // 2. Fallback to Board Data (Master trip missing)
