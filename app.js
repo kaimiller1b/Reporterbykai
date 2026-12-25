@@ -408,6 +408,7 @@ async function parseDailyXlsxFile(file){
     if(!rowsByDate[dateKey])rowsByDate[dateKey]=[];
 
     var tripId=tripCol>=0?String(row[tripCol]||"").trim():"";
+    if(/-LOT$/i.test(tripId))continue;
     var status=statusCol>=0?String(row[statusCol]||"").trim():"";
     var delDateRaw=delDateCol>=0?row[delDateCol]:"";
     var delDate=toDate(delDateRaw)||puDate;
@@ -755,20 +756,53 @@ function toggleCTime(hours){var id=hours>0?"c-add-hour":"c-minus-hour",on=$(id).
 function shiftCDate(d){var h=$("c-add-hour").getAttribute("aria-pressed")==="true"?1:$("c-minus-hour").getAttribute("aria-pressed")==="true"?-1:0;
   return d&&h?new Date(d.getTime()+h*36e5):d}
 
+function normLoc(s){return tr(s).toLowerCase().replace(/[.,]/g," ").replace(/\s+/g," ").trim()}
+var HUB_LOCS={"allen park mi":"Allen Park, MI","irving tx":"Irving, TX","jersey city nj":"Jersey City, NJ"};
+function getHubName(s){return HUB_LOCS[normLoc(s)]||""}
+function diffMinutes(a,b){return(a&&b)?Math.round(Math.abs(a.getTime()-b.getTime())/60000):0}
+function parseBoardRowData(r){
+  var ne=r.map(tr).filter(Boolean);
+  var pick=tr(r[2]||"");
+  var bPU=shiftCDate(toDate(r[3]));
+  var bDest="",bDel=null,destCountDiffers=false,onlyDestEqualsPickup=false,allDatesValid=false;
+  if(ne.length>=5){
+    var dests=lines(ne[ne.length-2]);
+    var dates=lines(ne[ne.length-1]).map(function(s){return shiftCDate(toDate(s))});
+    if(dests.length&&dates.length){
+      allDatesValid=!dates.some(function(d){return !d});
+      var k=Math.min(dests.length,dates.length)-1;
+      destCountDiffers=dests.length!==dates.length;
+      if(normLoc(dests[k])===normLoc(pick)){
+        if(k>0)k--;
+        else onlyDestEqualsPickup=true;
+      }
+      bDest=dests[k];
+      bDel=dates[k];
+    }else if(dests.length){
+      bDest=dests[dests.length-1];
+    }
+  }
+  return{hasBoardCols:ne.length>=5,pick:pick,bPU:bPU,bDest:bDest,bDel:bDel,allDatesValid:allDatesValid,destCountDiffers:destCountDiffers,onlyDestEqualsPickup:onlyDestEqualsPickup};
+}
+
 async function runC(){
-  var warn=[];ROWS=[];
+  var warn=[],hubWarn=[],apptWarn=[],boardMistakes=[];ROWS=[];
   var selectedDate=$("c-date").value;
   if(!selectedDate){$("c-out").value="";$("c-w").textContent="Choose a day to include (same date used in GEGW).";return}
 
   var dailyLoadsArr=await getDailyLoadsForDate(selectedDate);
   var dailyMap={};
-  dailyLoadsArr.forEach(function(d){dailyMap[d.loadId]=d});
+  dailyLoadsArr.forEach(function(d){
+    if(d.tripId&&/-LOT$/i.test(tr(d.tripId)))return;
+    dailyMap[d.loadId]=d;
+  });
 
   var masterTripsArr=await dbGetAll("master_trips");
   var masterMap={};
   masterTripsArr.forEach(function(m){masterMap[m.tripId]=m});
+  if(!masterTripsArr.length)warn.push("FA2H2 Master schedule is empty. Upload it in the Database tab.");
 
-  var stats={onetime:0,master:0,board:0,removed:0};
+  var stats={master:0,board:0,removed:0,tmsChecked:0};
   var rawRows=parse($("c-in").value);
 
   rawRows.forEach(function(r){
@@ -783,56 +817,108 @@ async function runC(){
       return;
     }
 
-    var lane="";
-    var schedPU=null;
-    var schedDepart=null;
-    var schedDel=null;
-
-    // 1. One-Time Daily Data (keyed by Load ID)
+    var bd=parseBoardRowData(r);
+    var m=trip?masterMap[trip]:null;
     var ot=load?dailyMap[load]:null;
-    if(ot){
-      if(/cancelled|tonu/i.test(ot.status)){
-        warn.push("load "+load+" was removed : "+ot.status);
-        stats.removed++;
-        return;
-      }
-      lane=ot.lane;
-      schedPU=shiftCDate(new Date(ot.puDate));
-      schedDepart=new Date(schedPU.getTime()+18e5);
-      schedDel=shiftCDate(new Date(ot.delDate));
-      stats.onetime++;
-    }else if(trip&&masterMap[trip]){
-      // 2. Master FA2H2 Schedule (keyed by Trip ID)
-      var m=masterMap[trip];
-      lane=m.lane;
+    if(ot)stats.tmsChecked++;
+
+    var lane="",schedPU=null,schedDepart=null,schedDel=null;
+    var mOrigin="",mDest="";
+
+    if(!load)warn.push("Line "+r.line+" (trip "+(trip||"?")+"): missing Load ID.");
+
+    // 1. FA2H2 Master Schedule (mandatory source of truth by Trip ID; last stop = dest)
+    if(m){
+      mOrigin=m.originCityState||"";
+      mDest=m.destCityState||"";
+      lane=mOrigin+"-"+mDest;
       schedPU=shiftCDate(buildDateFromTime(selectedDate,m.puTimeStr));
       schedDepart=new Date(schedPU.getTime()+18e5);
       schedDel=shiftCDate(buildDelDate(schedPU,m.tripHrs,m.delTimeStr));
       stats.master++;
+
+      if(m.stops&&m.stops.length>=3){
+        hubWarn.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Master has "+m.stops.length+" stops (using last stop: "+mDest+") [Manual Check]");
+      }
     }else{
-      // 3. Fallback to board row parsing
-      var ne=r.map(tr).filter(Boolean);
-      if(ne.length<5)return;
-      var pick=tr(r[2]||"");
-      var sched=shiftCDate(toDate(r[3]));
-      if(!sched){warn.push("Line "+r.line+" (trip "+trip+"): couldn't parse, skipped.");return}
-      var scheduledKey=sched.getFullYear()+"-"+String(sched.getMonth()+1).padStart(2,"0")+"-"+String(sched.getDate()).padStart(2,"0");
+      // 2. Fallback to Board Data (Master trip missing)
+      boardMistakes.push("Line "+r.line+" (Trip "+(trip||"?")+", Load "+(load||"?")+"): missing from FA2H2 Master.");
+      if(!bd.hasBoardCols)return;
+      if(!bd.bPU){warn.push("Line "+r.line+" (trip "+trip+"): couldn't parse, skipped.");return}
+      var scheduledKey=bd.bPU.getFullYear()+"-"+String(bd.bPU.getMonth()+1).padStart(2,"0")+"-"+String(bd.bPU.getDate()).padStart(2,"0");
       if(scheduledKey!==selectedDate)return;
+      if(!bd.bDest||!bd.bDel||!bd.allDatesValid){warn.push("Line "+r.line+" (trip "+trip+"): couldn't parse, skipped.");return}
+      if(bd.destCountDiffers)warn.push("Line "+r.line+" (trip "+trip+"): destination/date counts differ. Check it.");
+      if(bd.onlyDestEqualsPickup)warn.push("Line "+r.line+" (trip "+trip+"): only destination equals pickup. Verify.");
 
-      var dests=lines(ne[ne.length-2]),dates=lines(ne[ne.length-1]).map(function(s){return shiftCDate(toDate(s))});
-      if(!dests.length||!dates.length||dates.some(function(d){return !d})){warn.push("Line "+r.line+" (trip "+trip+"): couldn't parse, skipped.");return}
-      var k=Math.min(dests.length,dates.length)-1;
-      if(dests.length!==dates.length)warn.push("Line "+r.line+" (trip "+trip+"): destination/date counts differ. Check it.");
-      var nz=function(s){return s.toLowerCase().replace(/\s+/g," ")};
-      if(nz(dests[k])===nz(pick)){if(k>0)k--;else warn.push("Line "+r.line+" (trip "+trip+"): only destination equals pickup. Verify.")}
-
-      lane=pick+"-"+dests[k];
-      schedPU=sched;
-      schedDepart=new Date(sched.getTime()+18e5);
-      schedDel=dates[k];
+      lane=bd.pick+"-"+bd.bDest;
+      schedPU=bd.bPU;
+      schedDepart=new Date(bd.bPU.getTime()+18e5);
+      schedDel=bd.bDel;
       stats.board++;
       warn.push("Line "+r.line+" (trip "+trip+", load "+load+"): not in DB, used board data.");
     }
+
+    // Cross-checks (TMS is cross-check only; never edits output rows)
+    var tmsPU=ot?shiftCDate(new Date(ot.puDate)):null;
+    var tmsDel=ot?shiftCDate(new Date(ot.delDate)):null;
+
+    // Load / Trip mismatch (Board vs TMS)
+    if(ot&&ot.tripId&&trip&&tr(ot.tripId).toUpperCase()!==trip.toUpperCase()){
+      boardMistakes.push("Line "+r.line+" (Load "+load+"): Board Trip \""+trip+"\" != TMS Work Order# \""+ot.tripId+"\".");
+    }
+
+    // Master vs Board & Master vs TMS checks
+    if(m){
+      if(bd.pick&&mOrigin&&normLoc(bd.pick)!==normLoc(mOrigin)){
+        boardMistakes.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Board origin \""+bd.pick+"\" != Master \""+mOrigin+"\".");
+      }
+      if(bd.bDest&&mDest&&normLoc(bd.bDest)!==normLoc(mDest)){
+        boardMistakes.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Board dest \""+bd.bDest+"\" != Master \""+mDest+"\".");
+      }
+      if(bd.bPU&&diffMinutes(schedPU,bd.bPU)>=1){
+        var bPuDiff=diffMinutes(schedPU,bd.bPU);
+        apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): PU Master "+fmt(schedPU)+" vs Board "+fmt(bd.bPU)+" ("+bPuDiff+"m)");
+        boardMistakes.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Board PU \""+fmt(bd.bPU)+"\" != Master \""+fmt(schedPU)+"\".");
+      }
+      if(bd.bDel&&diffMinutes(schedDel,bd.bDel)>=1){
+        var bDelDiff=diffMinutes(schedDel,bd.bDel);
+        apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Del Master "+fmt(schedDel)+" vs Board "+fmt(bd.bDel)+" ("+bDelDiff+"m)");
+        boardMistakes.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Board Del \""+fmt(bd.bDel)+"\" != Master \""+fmt(schedDel)+"\".");
+      }
+      if(ot){
+        if(tmsPU&&diffMinutes(schedPU,tmsPU)>=1){
+          apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+load+"): PU Master "+fmt(schedPU)+" vs TMS "+fmt(tmsPU)+" ("+diffMinutes(schedPU,tmsPU)+"m)");
+        }
+        if(tmsDel&&diffMinutes(schedDel,tmsDel)>=1){
+          apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+load+"): Del Master "+fmt(schedDel)+" vs TMS "+fmt(tmsDel)+" ("+diffMinutes(schedDel,tmsDel)+"m)");
+        }
+      }
+    }
+
+    // Hub/Return mismatches involving Allen Park, MI / Irving, TX / Jersey City, NJ across Master/Board/TMS
+    var checkHubSide=function(sideLabel,vals){
+      var present=vals.filter(function(v){return tr(v.val)});
+      if(present.length<2)return;
+      var hubHit=present.map(function(v){return getHubName(v.val)}).find(Boolean);
+      if(!hubHit)return;
+      var firstNorm=normLoc(present[0].val);
+      var disagrees=present.some(function(v){return normLoc(v.val)!==firstNorm});
+      if(disagrees){
+        var detail=present.map(function(v){return v.src+": \""+v.val+"\""}).join(" vs ");
+        hubWarn.push("Line "+r.line+" (Trip "+(trip||"?")+", Load "+(load||"?")+") "+sideLabel+" ["+hubHit+"]: "+detail+" [Manual Check]");
+      }
+    };
+    checkHubSide("Origin",[
+      {src:"Master",val:mOrigin},
+      {src:"Board",val:bd.pick},
+      {src:"TMS",val:ot?ot.origin:""}
+    ]);
+    checkHubSide("Dest",[
+      {src:"Master",val:mDest},
+      {src:"Board",val:bd.bDest},
+      {src:"TMS",val:ot?ot.dest:""}
+    ]);
 
     if(lane&&schedPU&&schedDepart&&schedDel){
       ROWS.push(["One Brokerage LLC","FA2H2",trip,load,lane,fmt(schedPU),"","YES","",fmt(schedDepart),"YES","",fmt(schedDel),"YES"]);
@@ -843,12 +929,18 @@ async function runC(){
   $("c-out").value=ROWS.map(function(r){return r.join("\t")}).join("\n");
 
   var summaryMsg="Converted "+ROWS.length+" load(s) for "+selectedDate+" ("+
-    stats.master+" from FA2H2 Master, "+
-    stats.onetime+" from One-Time XLSX"+
+    stats.master+" from FA2H2 Master"+
     (stats.board?", "+stats.board+" from board fallback":"")+
+    (stats.tmsChecked?", "+stats.tmsChecked+" cross-checked w/ TMS":"")+
     (stats.removed?", "+stats.removed+" removed":"")+").";
 
-  $("c-w").textContent=summaryMsg+(warn.length?"\n"+warn.join("\n"):"");
+  var sections=[
+    "--- Hub/Return mismatches ---\n"+(hubWarn.length?hubWarn.join("\n"):"None"),
+    "--- Appt time mismatches ---\n"+(apptWarn.length?apptWarn.join("\n"):"None"),
+    "--- Board mistakes ---\n"+(boardMistakes.length?boardMistakes.join("\n"):"None")
+  ];
+
+  $("c-w").textContent=summaryMsg+(warn.length?"\n"+warn.join("\n"):"")+"\n\n"+sections.join("\n\n");
 }
 function cpC(){cpH(ROWS,$("c-out").value)}
 
