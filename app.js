@@ -868,7 +868,36 @@ async function runC(){
       boardMistakes.push("Line "+r.line+" (Load "+load+"): Board Trip \""+trip+"\" != TMS Work Order# \""+ot.tripId+"\".");
     }
 
-    // Master vs Board & Master vs TMS checks
+    // Hub/Return & Del dest mismatches across Master/Board/TMS
+    // Origin: flag when Allen Park, MI / Irving, TX / Jersey City, NJ is involved and sources disagree
+    // Dest: flag ANY delivery destination disagreement (even if not one of the 3 hubs)
+    var checkHubSide=function(sideLabel,vals,anyCity){
+      var present=vals.filter(function(v){return tr(v.val)});
+      if(present.length<2)return false;
+      var hubHit=present.map(function(v){return getHubName(v.val)}).find(Boolean);
+      if(!anyCity&&!hubHit)return false;
+      var firstNorm=normLoc(present[0].val);
+      var disagrees=present.some(function(v){return normLoc(v.val)!==firstNorm});
+      if(disagrees){
+        var detail=present.map(function(v){return v.src+": \""+v.val+"\""}).join(" vs ");
+        var tag=hubHit?" ["+hubHit+"] [Manual Check]":"";
+        hubWarn.push("Line "+r.line+" (Trip "+(trip||"?")+", Load "+(load||"?")+") "+sideLabel+tag+": "+detail);
+        return true;
+      }
+      return false;
+    };
+    checkHubSide("Origin",[
+      {src:"Master",val:mOrigin},
+      {src:"Board",val:bd.pick},
+      {src:"TMS",val:ot?ot.origin:""}
+    ],false);
+    var hasDelDestMismatch=checkHubSide("Dest",[
+      {src:"Master",val:mDest},
+      {src:"Board",val:bd.bDest},
+      {src:"TMS",val:ot?ot.dest:""}
+    ],true);
+
+    // Master vs Board dest checks & Master vs TMS appt time checks (Master vs Board time = auto-win for Master)
     if(m){
       if(bd.pick&&mOrigin&&normLoc(bd.pick)!==normLoc(mOrigin)){
         boardMistakes.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Board origin \""+bd.pick+"\" != Master \""+mOrigin+"\".");
@@ -876,49 +905,15 @@ async function runC(){
       if(bd.bDest&&mDest&&normLoc(bd.bDest)!==normLoc(mDest)){
         boardMistakes.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Board dest \""+bd.bDest+"\" != Master \""+mDest+"\".");
       }
-      if(bd.bPU&&diffMinutes(schedPU,bd.bPU)>=1){
-        var bPuDiff=diffMinutes(schedPU,bd.bPU);
-        apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): PU Master "+fmt(schedPU)+" vs Board "+fmt(bd.bPU)+" ("+bPuDiff+"m)");
-        boardMistakes.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Board PU \""+fmt(bd.bPU)+"\" != Master \""+fmt(schedPU)+"\".");
-      }
-      if(bd.bDel&&diffMinutes(schedDel,bd.bDel)>=1){
-        var bDelDiff=diffMinutes(schedDel,bd.bDel);
-        apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Del Master "+fmt(schedDel)+" vs Board "+fmt(bd.bDel)+" ("+bDelDiff+"m)");
-        boardMistakes.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Board Del \""+fmt(bd.bDel)+"\" != Master \""+fmt(schedDel)+"\".");
-      }
       if(ot){
         if(tmsPU&&diffMinutes(schedPU,tmsPU)>=1){
           apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+load+"): PU Master "+fmt(schedPU)+" vs TMS "+fmt(tmsPU)+" ("+diffMinutes(schedPU,tmsPU)+"m)");
         }
-        if(tmsDel&&diffMinutes(schedDel,tmsDel)>=1){
+        if(!hasDelDestMismatch&&tmsDel&&diffMinutes(schedDel,tmsDel)>=1){
           apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+load+"): Del Master "+fmt(schedDel)+" vs TMS "+fmt(tmsDel)+" ("+diffMinutes(schedDel,tmsDel)+"m)");
         }
       }
     }
-
-    // Hub/Return mismatches involving Allen Park, MI / Irving, TX / Jersey City, NJ across Master/Board/TMS
-    var checkHubSide=function(sideLabel,vals){
-      var present=vals.filter(function(v){return tr(v.val)});
-      if(present.length<2)return;
-      var hubHit=present.map(function(v){return getHubName(v.val)}).find(Boolean);
-      if(!hubHit)return;
-      var firstNorm=normLoc(present[0].val);
-      var disagrees=present.some(function(v){return normLoc(v.val)!==firstNorm});
-      if(disagrees){
-        var detail=present.map(function(v){return v.src+": \""+v.val+"\""}).join(" vs ");
-        hubWarn.push("Line "+r.line+" (Trip "+(trip||"?")+", Load "+(load||"?")+") "+sideLabel+" ["+hubHit+"]: "+detail+" [Manual Check]");
-      }
-    };
-    checkHubSide("Origin",[
-      {src:"Master",val:mOrigin},
-      {src:"Board",val:bd.pick},
-      {src:"TMS",val:ot?ot.origin:""}
-    ]);
-    checkHubSide("Dest",[
-      {src:"Master",val:mDest},
-      {src:"Board",val:bd.bDest},
-      {src:"TMS",val:ot?ot.dest:""}
-    ]);
 
     if(lane&&schedPU&&schedDepart&&schedDel){
       ROWS.push(["One Brokerage LLC","FA2H2",trip,load,lane,fmt(schedPU),"","YES","",fmt(schedDepart),"YES","",fmt(schedDel),"YES"]);
