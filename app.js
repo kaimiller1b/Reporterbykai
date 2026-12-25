@@ -874,9 +874,9 @@ async function runC(){
     // Dest: pure mismatches (not involving those 4 cities) go to pureDestWarn; 4-city mismatches go to hubWarn
     var checkHubSide=function(sideLabel,vals,anyCity){
       var present=vals.filter(function(v){return tr(v.val)});
-      if(present.length<2)return false;
+      if(present.length<2)return{mismatch:false,isPure:false};
       var hubHit=present.map(function(v){return getHubName(v.val)}).find(Boolean);
-      if(!anyCity&&!hubHit)return false;
+      if(!anyCity&&!hubHit)return{mismatch:false,isPure:false};
       var firstNorm=normLoc(present[0].val);
       var disagrees=present.some(function(v){return normLoc(v.val)!==firstNorm});
       if(disagrees){
@@ -886,20 +886,24 @@ async function runC(){
         }else{
           pureDestWarn.push("Line "+r.line+" (Trip "+(trip||"?")+", Load "+(load||"?")+") "+sideLabel+": "+detail);
         }
-        return true;
+        return{mismatch:true,isPure:!hubHit};
       }
-      return false;
+      return{mismatch:false,isPure:false};
     };
     checkHubSide("Origin",[
       {src:"Master",val:mOrigin},
       {src:"Board",val:bd.pick},
       {src:"TMS",val:ot?ot.origin:""}
     ],false);
-    var hasDelDestMismatch=checkHubSide("Dest",[
+    var delRes=checkHubSide("Dest",[
       {src:"Master",val:mDest},
       {src:"Board",val:bd.bDest},
       {src:"TMS",val:ot?ot.dest:""}
     ],true);
+    var hasDelDestMismatch=delRes.mismatch;
+    if(delRes.mismatch&&delRes.isPure&&ot&&tr(ot.dest)){
+      lane=(m?mOrigin:bd.pick)+"-"+tr(ot.dest);
+    }
 
     // Master vs Board dest checks & Master vs TMS appt time-of-day checks (Master vs Board time = auto-win for Master)
     if(m){
