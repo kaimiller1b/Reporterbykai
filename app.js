@@ -757,9 +757,10 @@ function shiftCDate(d){var h=$("c-add-hour").getAttribute("aria-pressed")==="tru
   return d&&h?new Date(d.getTime()+h*36e5):d}
 
 function normLoc(s){return tr(s).toLowerCase().replace(/[.,]/g," ").replace(/\s+/g," ").trim()}
-var HUB_LOCS={"allen park mi":"Allen Park, MI","irving tx":"Irving, TX","jersey city nj":"Jersey City, NJ"};
+var HUB_LOCS={"allen park mi":"Allen Park, MI","irving tx":"Irving, TX","jersey city nj":"Jersey City, NJ","austin tx":"Austin, TX"};
 function getHubName(s){return HUB_LOCS[normLoc(s)]||""}
-function diffMinutes(a,b){return(a&&b)?Math.round(Math.abs(a.getTime()-b.getTime())/60000):0}
+function diffTimeMinutes(a,b){if(!a||!b)return 0;var d=Math.abs((a.getHours()*60+a.getMinutes())-(b.getHours()*60+b.getMinutes()));return Math.min(d,1440-d)}
+function fmtTime(d){var h=d.getHours(),ap=h>=12?"PM":"AM";h=h%12;if(!h)h=12;return h+":"+String(d.getMinutes()).padStart(2,"0")+" "+ap}
 function parseBoardRowData(r){
   var ne=r.map(tr).filter(Boolean);
   var pick=tr(r[2]||"");
@@ -786,7 +787,7 @@ function parseBoardRowData(r){
 }
 
 async function runC(){
-  var warn=[],hubWarn=[],apptWarn=[],boardMistakes=[];ROWS=[];
+  var warn=[],pureDestWarn=[],hubWarn=[],apptWarn=[],boardMistakes=[];ROWS=[];
   var selectedDate=$("c-date").value;
   if(!selectedDate){$("c-out").value="";$("c-w").textContent="Choose a day to include (same date used in GEGW).";return}
 
@@ -869,8 +870,8 @@ async function runC(){
     }
 
     // Hub/Return & Del dest mismatches across Master/Board/TMS
-    // Origin: flag when Allen Park, MI / Irving, TX / Jersey City, NJ is involved and sources disagree
-    // Dest: flag ANY delivery destination disagreement (even if not one of the 3 hubs)
+    // Origin: flag when Allen Park, MI / Irving, TX / Jersey City, NJ / Austin, TX is involved and sources disagree
+    // Dest: pure mismatches (not involving those 4 cities) go to pureDestWarn; 4-city mismatches go to hubWarn
     var checkHubSide=function(sideLabel,vals,anyCity){
       var present=vals.filter(function(v){return tr(v.val)});
       if(present.length<2)return false;
@@ -880,8 +881,11 @@ async function runC(){
       var disagrees=present.some(function(v){return normLoc(v.val)!==firstNorm});
       if(disagrees){
         var detail=present.map(function(v){return v.src+": \""+v.val+"\""}).join(" vs ");
-        var tag=hubHit?" ["+hubHit+"] [Manual Check]":"";
-        hubWarn.push("Line "+r.line+" (Trip "+(trip||"?")+", Load "+(load||"?")+") "+sideLabel+tag+": "+detail);
+        if(hubHit){
+          hubWarn.push("Line "+r.line+" (Trip "+(trip||"?")+", Load "+(load||"?")+") "+sideLabel+" ["+hubHit+"] [Manual Check]: "+detail);
+        }else{
+          pureDestWarn.push("Line "+r.line+" (Trip "+(trip||"?")+", Load "+(load||"?")+") "+sideLabel+": "+detail);
+        }
         return true;
       }
       return false;
@@ -897,7 +901,7 @@ async function runC(){
       {src:"TMS",val:ot?ot.dest:""}
     ],true);
 
-    // Master vs Board dest checks & Master vs TMS appt time checks (Master vs Board time = auto-win for Master)
+    // Master vs Board dest checks & Master vs TMS appt time-of-day checks (Master vs Board time = auto-win for Master)
     if(m){
       if(bd.pick&&mOrigin&&normLoc(bd.pick)!==normLoc(mOrigin)){
         boardMistakes.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Board origin \""+bd.pick+"\" != Master \""+mOrigin+"\".");
@@ -906,11 +910,11 @@ async function runC(){
         boardMistakes.push("Line "+r.line+" (Trip "+trip+", Load "+(load||"?")+"): Board dest \""+bd.bDest+"\" != Master \""+mDest+"\".");
       }
       if(ot){
-        if(tmsPU&&diffMinutes(schedPU,tmsPU)>=1){
-          apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+load+"): PU Master "+fmt(schedPU)+" vs TMS "+fmt(tmsPU)+" ("+diffMinutes(schedPU,tmsPU)+"m)");
+        if(tmsPU&&diffTimeMinutes(schedPU,tmsPU)>=1){
+          apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+load+"): PU Master "+fmtTime(schedPU)+" vs TMS "+fmtTime(tmsPU)+" ("+diffTimeMinutes(schedPU,tmsPU)+"m)");
         }
-        if(!hasDelDestMismatch&&tmsDel&&diffMinutes(schedDel,tmsDel)>=1){
-          apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+load+"): Del Master "+fmt(schedDel)+" vs TMS "+fmt(tmsDel)+" ("+diffMinutes(schedDel,tmsDel)+"m)");
+        if(!hasDelDestMismatch&&tmsDel&&diffTimeMinutes(schedDel,tmsDel)>=1){
+          apptWarn.push("Line "+r.line+" (Trip "+trip+", Load "+load+"): Del Master "+fmtTime(schedDel)+" vs TMS "+fmtTime(tmsDel)+" ("+diffTimeMinutes(schedDel,tmsDel)+"m)");
         }
       }
     }
@@ -930,7 +934,8 @@ async function runC(){
     (stats.removed?", "+stats.removed+" removed":"")+").";
 
   var sections=[
-    "--- Hub/Return mismatches ---\n"+(hubWarn.length?hubWarn.join("\n"):"None"),
+    "--- Pure Del Dest mismatches ---\n"+(pureDestWarn.length?pureDestWarn.join("\n"):"None"),
+    "--- Hub/Return mismatches (Allen Park, MI / Jersey City, NJ / Irving, TX / Austin, TX / 3+ del stops) ---\n"+(hubWarn.length?hubWarn.join("\n"):"None"),
     "--- Appt time mismatches ---\n"+(apptWarn.length?apptWarn.join("\n"):"None"),
     "--- Board mistakes ---\n"+(boardMistakes.length?boardMistakes.join("\n"):"None")
   ];
