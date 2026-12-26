@@ -804,6 +804,7 @@ async function runC(){
   if(!masterTripsArr.length)warn.push("FA2H2 Master schedule is empty. Upload it in the Database tab.");
 
   var stats={master:0,board:0,removed:0,tmsChecked:0};
+  var seenLoads={};
   var rawRows=parse($("c-in").value);
 
   rawRows.forEach(function(r){
@@ -816,6 +817,11 @@ async function runC(){
       warn.push("load "+(load||trip)+" was removed : "+(rowStatus||"Cancelled/TONU"));
       stats.removed++;
       return;
+    }
+
+    if(load){
+      if(seenLoads[load])return;
+      seenLoads[load]=true;
     }
 
     var bd=parseBoardRowData(r);
