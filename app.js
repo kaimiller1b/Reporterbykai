@@ -819,12 +819,17 @@ async function runC(){
       return;
     }
 
+    var bd=parseBoardRowData(r);
+    if(bd.bPU){
+      var boardShipKey=bd.bPU.getFullYear()+"-"+String(bd.bPU.getMonth()+1).padStart(2,"0")+"-"+String(bd.bPU.getDate()).padStart(2,"0");
+      if(boardShipKey!==selectedDate)return;
+    }
+
     if(load){
       if(seenLoads[load])return;
       seenLoads[load]=true;
     }
 
-    var bd=parseBoardRowData(r);
     var m=trip?masterMap[trip]:null;
     var ot=load?dailyMap[load]:null;
     if(ot)stats.tmsChecked++;
@@ -852,8 +857,6 @@ async function runC(){
       boardMistakes.push("Line "+r.line+" (Trip "+(trip||"?")+", Load "+(load||"?")+"): missing from FA2H2 Master.");
       if(!bd.hasBoardCols)return;
       if(!bd.bPU){warn.push("Line "+r.line+" (trip "+trip+"): couldn't parse, skipped.");return}
-      var scheduledKey=bd.bPU.getFullYear()+"-"+String(bd.bPU.getMonth()+1).padStart(2,"0")+"-"+String(bd.bPU.getDate()).padStart(2,"0");
-      if(scheduledKey!==selectedDate)return;
       if(!bd.bDest||!bd.bDel||!bd.allDatesValid){warn.push("Line "+r.line+" (trip "+trip+"): couldn't parse, skipped.");return}
       if(bd.destCountDiffers)warn.push("Line "+r.line+" (trip "+trip+"): destination/date counts differ. Check it.");
       if(bd.onlyDestEqualsPickup)warn.push("Line "+r.line+" (trip "+trip+"): only destination equals pickup. Verify.");
